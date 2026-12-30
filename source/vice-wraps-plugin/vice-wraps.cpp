@@ -25,7 +25,7 @@
 #include "../editor/cracks.hpp"
 
 namespace {
-constexpr uint32_t kStamp = 0x6AF783D4u, kImageSize = 0x0B06D000u;
+constexpr uint32_t kStamp = 0x6AF783D4u, kImageSize = 0x0B06D000u, kNativeSize = 0x0B073000u;
 constexpr uint64_t kCatalogRva = 0x0AB83EB8u, kHeapRva = 0x0AB83EC0u, kPictureRva = 0x063E0CA0u;
 constexpr uint64_t kAdd = 0xF8D9720AB9633C40ull, kRemove = 0xBAF45734DD937C4Eull;
 constexpr uint64_t kPaintsRva = 0x0A922F70u; constexpr uint32_t kPaint = 0xFDB508CBu;  // the game's list of paints; the slot of a car's main paint
@@ -163,20 +163,22 @@ std::thread& reader = *new std::thread; std::atomic<bool> reading{false}, stop{f
 std::multimap<uint32_t, uint64_t> places;              // name -> where; belongs to the reader while it reads
 struct Changed { Record stock, now; }; std::map<uint32_t, std::vector<Changed>> changed;  // the ones that are ours now
 void look() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); static uint8_t b[1 << 20]; const uint64_t want = base + kPictureRva, mark = spare_mark(), pane = pane_mark(); const ULONGLONG t0 = GetTickCount64(); uint64_t mb = 0; std::multimap<uint32_t, uint64_t> all; std::map<uint64_t, bool> lists;
-    MEMORY_BASIC_INFORMATION m; uint64_t at = 0x10000;
-    while (at < 0x7FFFFFFF0000ull && !stop && VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) && GetTickCount64() - t0 < 90000) {
+    constexpr int kThreads = 3; constexpr size_t kPiece = 1 << 20; static uint8_t b[kThreads][kPiece]; const uint64_t want = base + kPictureRva, mark = spare_mark(), pane = pane_mark(); const ULONGLONG t0 = GetTickCount64(); std::multimap<uint32_t, uint64_t> all; std::map<uint64_t, bool> lists;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); MEMORY_BASIC_INFORMATION m; uint64_t at = 0x10000; struct Piece { uint64_t from; uint32_t size; }; std::vector<Piece> todo;
+    while (at < 0x7FFFFFFF0000ull && !stop && VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m)) {
         const uint64_t from = (uint64_t)m.BaseAddress, size = m.RegionSize; at = from + size; if (!size) break;
         if (m.State != MEM_COMMIT || m.Type != MEM_PRIVATE || (m.Protect & 0xFF) != PAGE_READWRITE || (m.Protect & (PAGE_GUARD | PAGE_WRITECOMBINE | PAGE_NOCACHE))) continue;
-        for (uint64_t p = 0; p < size && !stop; p += sizeof b) {
-            const size_t c = (size_t)std::min<uint64_t>(sizeof b, size - p); if (inside_spare(from + p, c) || !copy_in(from + p, b, c)) continue; mb += c; const uint64_t* q = reinterpret_cast<const uint64_t*>(b);
-            for (size_t i = 0; i < c / 8; ++i) if (q[i] == mark) spare_seen(from + p + i * 8); else if (q[i] == pane) pane_seen(from + p + i * 8); else if (q[i] == want) {
-                static Record f; if (from + p + i * 8 == (uint64_t)(b + i * 8) || !read_all(from + p + i * 8, &f)) continue;
-                if (!lists.emplace(f.q(0x40), true).second) continue;  // a leftover copy of the same one
-                all.emplace(f.name(), f.at);
-            }
-        }
+        for (uint64_t p = 0; p < size; p += kPiece) if (const uint64_t c = std::min<uint64_t>(kPiece, size - p); !inside_spare(from + p, c)) todo.push_back({from + p, (uint32_t)c});
     }
+    std::atomic<size_t> next_{0}; std::atomic<uint64_t> bytes{0}; std::vector<std::pair<uint64_t, int>> hits; std::mutex hits_lock;  // where, and which of the three it is
+    const auto go = [&](int t) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); std::vector<std::pair<uint64_t, int>> mine; const uint64_t* q = reinterpret_cast<const uint64_t*>(b[t]);
+        for (size_t k; !stop && GetTickCount64() - t0 < 90000 && (k = next_++) < todo.size();) { const Piece& p = todo[k]; if (!copy_in(p.from, b[t], p.size)) continue; bytes += p.size; for (size_t i = 0; i < p.size / 8; ++i) if (q[i] == want) mine.push_back({p.from + i * 8, 0}); else if (q[i] == mark) mine.push_back({p.from + i * 8, 1}); else if (q[i] == pane) mine.push_back({p.from + i * 8, 2}); }
+        std::lock_guard<std::mutex> g(hits_lock); hits.insert(hits.end(), mine.begin(), mine.end());
+    };
+    { std::vector<std::thread> more; for (int t = 1; t < kThreads; ++t) more.emplace_back(go, t); go(0); for (auto& t : more) t.join(); }
+    std::sort(hits.begin(), hits.end());  // from the lowest address on, as it always was: the first copy of a thing counts
+    for (auto& [p, what] : hits) { if (stop) break; if (what == 1) spare_seen(p); else if (what == 2) pane_seen(p); else { static Record f; if (read_all(p, &f) && lists.emplace(f.q(0x40), true).second) all.emplace(f.name(), f.at); } } const uint64_t mb = bytes;
     int have = 0, whole = 0, used = 0; for (auto& s : spares) { have += s.there(); whole += s.there() && s.size == kBlob; used += s.used; } rest_spares(); line("SPARE pictures: %d (%d whole), %d used", have, whole, used); pick_panes(); places.swap(all); line("LOOKED through %llu MB in %llu ms: %zu records", (unsigned long long)(mb >> 20), GetTickCount64() - t0, places.size()); looked = true; reading = false;
 }
 void read_now() { if (reading) return; reading = true; if (reader.joinable()) reader.join(); reader = std::thread(look); }
@@ -208,7 +210,7 @@ int wear(uint32_t name, uint64_t mask, uint64_t color, const uint32_t tint[2]) {
 void give_back(uint32_t name) { if (auto i = changed.find(name); i != changed.end()) { for (auto& c : i->second) put(c.now, c.stock); changed.erase(i); } }
 
 // ---- which of the game's designs carries ours ----
-struct Worn { Car car; uint32_t carrier; uint64_t mask, color; std::vector<uint32_t> own; }; std::vector<Worn> worn;
+struct Worn { Car car; uint32_t carrier; uint64_t mask, color; std::vector<uint32_t> own; uint64_t from = 0, version = 0; }; std::vector<Worn> worn;
 std::map<uint64_t, uint32_t> carriers;                  // model -> the design that works on it
 std::map<uint64_t, std::vector<uint32_t>> not_these;    // model -> ones that didn't stay on
 // Both are kept: "<model> + <design>" worked, "<model> - <design>" didn't.
@@ -242,8 +244,8 @@ void write_own(uint64_t model, uint32_t used, const std::vector<uint32_t>& own) 
 
 // ---- doing it, a step at a time ----
 // tint: a color of the game, by name, for the soft edges when the car's own can't be read
-struct Order { enum Kind { WEAR, OFF } kind; Car car; uint64_t mask, color; uint32_t tint; bool quiet = false, other = false; }; std::vector<Order> orders; Order last_wear{}; bool lift_want = false, lifted = false;  // quiet: the menu needn't know; other: on another of the game's designs than now
-struct { bool on = false; Order o; int phase = 0; double since = 0; std::vector<uint32_t> list; size_t at = 0; Worn* w = nullptr; int tries = 0; int spare = -2; uint64_t mask = 0, color = 0; } job;  // spare: -2 not looked at yet, -1 not needed
+struct Order { enum Kind { WEAR, OFF } kind; Car car; uint64_t mask, color; uint32_t tint; bool quiet = false, other = false, near_ = false; bool seen = false, same = false; uint32_t carrier = 0; ULONGLONG off = 0; std::vector<uint32_t> own; }; std::vector<Order> orders; Order last_wear{}; bool lift_want = false, lifted = false;  // quiet: the menu needn't know; other: on another of the game's designs than now; near_: a car you aren't in. What prepare() found: seen, same: it wears it already, carrier: that is off since then, own: what it had
+struct { bool on = false; Order o; int phase = 0; double since = 0; std::vector<uint32_t> list; size_t at = 0; Worn* w = nullptr; int tries = 0; int spare = -2; uint64_t mask = 0, color = 0; ULONGLONG off = 0; } job;  // spare: -2 not looked at yet, -1 not needed
 uint64_t wrap_of(uint64_t color) { const uint64_t n = (color - kFirstKey) / 8; return color < kFirstKey || n >= 0x10000000 ? ~0ull : n; }
 uint64_t version_of(uint64_t n) { return n == kLift ? lift_key.load() : std::max(file_time(paint_file(n, 0)), file_time(paint_file(n, 1))); }
 bool needs_spare(uint64_t n) { return n != ~0ull && (n == kLift || version_of(n) > started()); }
@@ -254,7 +256,7 @@ int fresh_spare(uint64_t n) {  // -1: none. While you move decals the small ones
     for (int i = 0; i < kSpares; ++i) { auto& s = spares[i]; if (!s.there() || s.used || (n == kLift && s.size == kBlob)) continue; if (to < 0 || s.size > spares[to].size) to = i; } return to;
 }
 bool no_room(uint64_t color) { const uint64_t n = wrap_of(color); return needs_spare(n) && spare_with(n, version_of(n)) < 0 && fresh_spare(n) < 0; }
-void send_event(const char* name, const std::string& j);
+void send_event(const char* name, const std::string& j); bool only(const std::string& s, const char* these);
 constexpr char kNoRoom[] = "Your wrap is saved. Start the game again to see it on the car";
 int pictures_ready() {  // 1 yes, 0 not yet, -1 it can't be done
     if (job.spare == -2) {
@@ -268,10 +270,26 @@ int pictures_ready() {  // 1 yes, 0 not yet, -1 it can't be done
     if (job.spare < 0 || !filling || filling == 2) return 1; if (filling == 1) return 0; spares[job.spare].time = 0; return -1;
 }
 void tell(const char* state, const char* text) {
+    if (job.on && job.o.near_ && strcmp(state, "busy")) { char b[160]; snprintf(b, sizeof b, "{\"car\":\"%016llX %016llX\",\"model\":\"%016llX\",\"ok\":%s}", (unsigned long long)job.o.car.h[0], (unsigned long long)job.o.car.h[1], (unsigned long long)job.o.car.model, strcmp(state, "done") ? "false" : "true"); send_event("vicewraps:near", b); return; } if (job.on && job.o.near_) return;
     if (job.o.quiet && strcmp(state, "fail")) return; static constexpr char name[] = "vicewraps:paint"; const std::string j = std::string("{\"state\":\"") + state + "\",\"text\":\"" + text + "\"}";
     static std::string last; if (j == last && !strcmp(state, "busy")) return; last = j; host->emit_event(host->ctx, {name, sizeof name - 1}, {j.data(), j.size()}, VISE_EVENT_EMIT_EXCLUDE_SELF);
 }
-void next(int p) { job.phase = p; job.since = 0; } void end(const char* state, const char* text) { line("%s %s", state, text); job.on = false; tell(state, text); }
+void next(int p) { job.phase = p; job.since = 0; if (p == 2) job.off = GetTickCount64(); } void end(const char* state, const char* text) { line("%s %s%s", state, text, job.o.near_ ? " (a car nearby)" : ""); tell(state, text); job.on = false; }
+std::vector<uint32_t> own_of(const Car& car, const std::vector<uint64_t>& v) {  // the designs it had before one of ours
+    std::vector<uint32_t> o; for (uint32_t slot : {kLivery, kLayer}) for (auto& p : parts) if (p.slot == slot) for (uint64_t r : v) if (r == p.rec) { o.push_back(p.hash); line("ITS OWN %08X slot %08X", p.hash, p.slot); }
+    for (uint32_t h : o) if (auto i = own_book().find({car.model, h}); i != own_book().end()) { line("LEFT FROM LAST TIME %08X", h); return i->second; } return o;
+}
+// Pictures only change on a design that was off the car for a moment. So that several cars don't wait one after the other, it comes off
+// all of them as soon as they are asked for.
+void prepare(Order& o) {
+    if (o.seen) return; o.seen = true; if (o.kind != Order::WEAR || o.other) return; for (auto& w : worn) if (w.car == o.car) return; const auto c = carriers.find(o.car.model); const Part* L = c == carriers.end() ? nullptr : part(c->second); std::vector<uint64_t> v; if (!L || !on_car(o.car, &v)) return;
+    const uint64_t n = wrap_of(o.color); bool on = false; for (uint64_t r : v) on = on || r == L->rec; if (on && still_ours(L->name)) for (auto& w : worn) if (w.car.model == o.car.model && w.carrier == L->hash && w.from == o.color && w.version == version_of(n)) o.same = true;
+    o.own = own_of(o.car, v); o.carrier = L->hash; if (on && !o.same) fit(o.car, *L, false); o.off = GetTickCount64();
+}
+void add_order(Order o) {  // the car you are in comes before those around it
+    for (auto& q : orders) if (q.car == o.car && q.seen && q.carrier) { o.seen = true; o.same = q.same && q.color == o.color; o.carrier = q.carrier; o.off = q.off; o.own = q.own; }  // ours is off it already: what it had is known from before
+    std::erase_if(orders, [&](const Order& q) { return q.car == o.car; }); auto at = orders.end(); if (!o.near_) at = std::find_if(orders.begin(), orders.end(), [](const Order& q) { return q.near_; }); orders.insert(at, std::move(o));
+}
 void step(double dt) {
     const Car& car = job.o.car; job.since += dt; const Part* L = job.at < job.list.size() ? part(job.list[job.at]) : nullptr;
     switch (job.phase) {
@@ -285,17 +303,17 @@ void step(double dt) {
                 line("NOT %08X", h); not_these[car.model].push_back(h); carriers.erase(car.model); job.list = choices(car.model); if (job.list.empty()) { not_these.erase(car.model); job.list = choices(car.model); } write_carriers(); job.at = 0; job.tries = 0; tell("busy", "Trying another way"); next(1); return; }
             if (job.w) { job.list = {job.w->carrier}; job.at = 0; L = part(job.w->carrier); fit(car, *L, false); tell("busy", "Changing the paint"); next(2); return; }
             std::vector<uint64_t> v; if (!on_car(car, &v)) { end("fail", "This car's parts can't be read"); return; }
-            Worn w{car, 0, 0, 0, {}}; for (uint32_t slot : {kLivery, kLayer}) for (auto& p : parts) if (p.slot == slot) for (uint64_t r : v) if (r == p.rec) { w.own.push_back(p.hash); line("ITS OWN %08X slot %08X", p.hash, p.slot); }
-            for (uint32_t h : w.own) if (auto i = own_book().find({car.model, h}); i != own_book().end()) { line("LEFT FROM LAST TIME %08X", h); w.own = i->second; break; }
+            if (const Part* c = job.o.same ? part(job.o.carrier) : nullptr; c && has(car, *c) && still_ours(c->name)) { Worn w{car, c->hash, 0, 0, job.o.own}; for (auto& q : worn) if (q.car.model == car.model && q.carrier == c->hash) { w.mask = q.mask; w.color = q.color; w.from = q.from; w.version = q.version; } worn.push_back(w); end("done", "It has it already"); return; }
+            Worn w{car, 0, 0, 0, job.o.carrier ? job.o.own : own_of(car, v)};
             job.list = choices(car.model); if (auto c = carriers.find(car.model); c != carriers.end()) job.list.insert(job.list.begin(), c->second); job.at = 0;
             // not the one it already wears, if there is another
             std::stable_partition(job.list.begin(), job.list.end(), [&](uint32_t h) { return std::find(w.own.begin(), w.own.end(), h) == w.own.end(); });
             if (job.list.empty() && job.tries++ == 0) { looked = false; return; }  // its designs may have come in since: look once more
             job.tries = 0; if (job.list.empty()) { end("fail", "No paint of the game fits this car yet"); return; } worn.push_back(w); job.w = &worn.back(); tell("busy", "Painting"); next(1); return; }
         case 1: {  // is this one fitted to another car already? then it has to come off there as well
-            if (!L) { for (uint32_t h : job.w->own) if (const Part* p = part(h)) fit(car, *p, true); worn.erase(worn.begin() + (job.w - worn.data())); not_these.erase(car.model); write_carriers(); end("fail", "This car doesn't take the paint yet"); return; } fit(car, *L, false); next(2); return; }
+            if (!L) { for (uint32_t h : job.w->own) if (const Part* p = part(h)) fit(car, *p, true); worn.erase(worn.begin() + (job.w - worn.data())); not_these.erase(car.model); write_carriers(); end("fail", "This car doesn't take the paint yet"); return; } const bool was = has(car, *L); fit(car, *L, false); next(2); if (!was && !job.o.same && job.o.off && job.o.carrier == L->hash) job.off = job.o.off; return; }
         case 2: {
-            if (job.since < 1.5) return; if (!L) { end("fail", "The game's paint is gone"); return; } if (const int r = pictures_ready(); !r) return; else if (r < 0) { for (uint32_t h : job.w->own) if (const Part* p = part(h)) fit(car, *p, true); worn.erase(worn.begin() + (job.w - worn.data())); end("fail", kNoRoom); return; } uint32_t tint[2] = {}; if (!paint_of(car, tint)) tint[0] = job.o.tint; line("EDGES %08X %08X%s", tint[0], tint[1], tint[1] ? "" : " (not read)"); const int n = wear(L->name, job.mask, job.color, tint); line("PICTURES %016llX %016llX into %08X (record %08X): %d", (unsigned long long)job.mask, (unsigned long long)job.color, L->hash, L->name, n);
+            if (job.since < .05 || GetTickCount64() - job.off < 1500) return; if (!L) { end("fail", "The game's paint is gone"); return; } if (const int r = pictures_ready(); !r) return; else if (r < 0) { for (uint32_t h : job.w->own) if (const Part* p = part(h)) fit(car, *p, true); worn.erase(worn.begin() + (job.w - worn.data())); end("fail", kNoRoom); return; } uint32_t tint[2] = {}; if (!paint_of(car, tint)) tint[0] = job.o.tint; line("EDGES %08X %08X%s", tint[0], tint[1], tint[1] ? "" : " (not read)"); const int n = wear(L->name, job.mask, job.color, tint); line("PICTURES %016llX %016llX into %08X (record %08X): %d", (unsigned long long)job.mask, (unsigned long long)job.color, L->hash, L->name, n);
             if (!n) { if (job.tries++ == 0) { looked = false; read_now(); next(4); return; } not_these[car.model].push_back(L->hash); ++job.at; job.tries = 0; next(1); return; }
             line("ON %08X called %d", L->hash, fit(car, *L, true)); next(3); return; }
         case 3: {
@@ -303,8 +321,8 @@ void step(double dt) {
             if (!on) { line("%08X didn't go on", L->hash); give_back(L->name); not_these[car.model].push_back(L->hash); ++job.at; next(1); return; }
             if (job.since < 1.2) return; if (!still_ours(L->name)) {  // the game loaded that design once more, and shows its own pictures
                 line("%08X came in anew", L->hash); changed.erase(L->name); not_these[car.model].push_back(L->hash); if (job.list.size() < 2) { job.list = choices(car.model); job.at = 0; } else ++job.at; fit(car, *L, false); job.tries = 0; next(1); return; }
-            write_own(car.model, L->hash, job.w->own); const bool news = !carriers.count(car.model) || carriers[car.model] != L->hash; carriers[car.model] = L->hash; job.w->carrier = L->hash; job.w->mask = job.mask; job.w->color = job.color; if (news) write_carriers(); end("done", "It's on"); return; }
-        case 4: if (reading) { tell("busy", "Looking for the paint again"); return; } next(2); job.since = 2; return;
+            write_own(car.model, L->hash, job.w->own); const bool news = !carriers.count(car.model) || carriers[car.model] != L->hash; carriers[car.model] = L->hash; job.w->carrier = L->hash; job.w->mask = job.mask; job.w->color = job.color; job.w->from = job.o.color; job.w->version = version_of(wrap_of(job.o.color)); if (news) write_carriers(); end("done", "It's on"); return; }
+        case 4: if (reading) { tell("busy", "Looking for the paint again"); return; } next(2); job.off = 0; return;
         case 10: {  // OFF: the game's own pictures back, then the car's own paint
             if (job.since < 1.5) return; if (L) { bool elsewhere = false; for (auto& w : worn) elsewhere = elsewhere || (&w != job.w && w.carrier == L->hash); if (!elsewhere) give_back(L->name); } job.at = 0; job.tries = 0; next(11); return; }
         default: {
@@ -312,12 +330,17 @@ void step(double dt) {
             const Part* p = part(own[i]); if (!p || has(car, *p) || job.tries > 4) { line("BACK %08X %s", own[i], p && has(car, *p) ? "yes" : "no"); job.tries = 0; next(job.phase + 1); return; } if (job.tries && job.since < .75) return; if (job.tries++ % 2 == 0) fit(car, *p, true); job.since = 0; }
     }
 }
+bool native_code(uint64_t at) {  // Tequila's native version is the same program with two sections more: the places this uses have to be what they are in the original
+    static const struct { uint32_t rva; uint8_t b[12]; } K[] = {{0x00D35050u, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x76, 0x22, 0x70, 0xFF, 0x48, 0x85}}, {0x04EC8C40u, {0x89, 0xC8, 0x25, 0, 0, 0x3E, 0, 0x3D, 0, 0, 4, 0}}, {0x0037D880u, {0x48, 0x83, 0xE1, 0xF0, 0x48, 0x8B, 0x41, 0x28, 0x48, 0x85, 0xC0, 0x74}}, {0x012941F0u, {0x48, 0x8B, 0x81, 0x88, 0, 0, 0, 0x48, 0x8D, 0x91, 0x80, 0}}};
+    for (auto& k : K) if (uint8_t c[12]; !copy_in(at + k.rva, c, 12) || memcmp(c, k.b, 12)) return false; return true;
+}
 bool ready_ = false;
 bool begin() {
     if (ready_) return true; vise_target_image_info_v1 t; memset(&t, 0, sizeof t); t.size = sizeof t;
-    if (host->target_image(host->ctx, &t) != VISE_OK || t.coff_timestamp != kStamp || t.image_size != kImageSize) { tell("fail", "Car paint needs game build 1.0.2.1"); return false; }
+    if (host->target_image(host->ctx, &t) != VISE_OK || !t.base_address) { tell("fail", "VISE hasn't found the game"); return false; } const bool native = t.coff_timestamp == kStamp && t.image_size == kNativeSize;
+    if ((t.coff_timestamp != kStamp || t.image_size != kImageSize) && !(native && native_code(t.base_address))) { tell("fail", "Car paint needs game build 1.0.2.1, classic or Tequila native"); return false; }
     base = t.base_address; char full[1024]; HMODULE me = nullptr; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const char*)&host, &me); std::string p(full, GetModuleFileNameA(me, full, sizeof full)); for (int i = 0; i < 2; ++i) { const size_t k = p.find_last_of('\\'); if (k != std::string::npos) p.resize(k); }
-    home = p; started(); read_carriers(); if (!out) out = fopen((p + "\\Vice Wraps car paint.txt").c_str(), "w"); return ready_ = true;
+    home = p; started(); read_carriers(); if (!out) out = fopen((p + "\\Vice Wraps car paint.txt").c_str(), "w"); line("GAME %s 1.0.2.1", native ? "Tequila native" : "classic"); return ready_ = true;
 }
 // ---- moving decals in the game ----
 // The menu asks for a wrap's decals ("edit <id>") and sends back what changed ("paint <id> <stamp>;M <i> <side> <x> <y> <w> <h> <turn> <solid> <twin>;A <decal> ...;R <i>").
@@ -360,7 +383,7 @@ void start_painting(std::string s) {
     std::replace(s.begin(), s.end(), ';', '\n'); FILE* f = fopen((home + "\\scripts\\vice_wraps\\paint.txt").c_str(), "wb"); if (!f) { painted(false, "scripts\\vice_wraps can't be written to"); return; } fwrite(s.data(), 1, s.size(), f); fclose(f); run_program("--paint", 1);
 }
 bool write_file(const char* n, const std::string& s) { FILE* f = fopen((home + "\\scripts\\vice_wraps\\" + n).c_str(), "wb"); if (!f) return false; const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size(); return !fclose(f) && ok; }
-void again(Order o) { o.quiet = true; std::erase_if(orders, [&](const Order& q) { return q.car == o.car; }); orders.push_back(o); }
+void again(Order o) { o.quiet = true; o.near_ = o.seen = o.same = false; o.carrier = 0; add_order(o); }
 void lift(const std::string& s) {  // "<id> <stamp> <i> <i> ...": the car without those decals. "off": as it was
     if (s == "off") { stop_lift(); lift_want = false; if (lifted && last_wear.color) again(last_wear); lifted = false; return; }
     if (!last_wear.color || s.size() > 3000 || !only(s, "0123456789abcdef- ") || (busy_painter() && painter_job != 4) || starting) { send_event("vicewraps:lifted", "{\"ok\":false}"); return; } stop_lift();
@@ -469,8 +492,10 @@ void live_tell() {  // to the menu: how far out the box's handles are, and that 
 #include "crackle.hpp"
 void VISE_CALL on_tick(void*, double dt) {
     if (ready_) { watch(dt); live_tell(); crackle.tick(); } if (scan.on) { scan_step(); return; } if (!ready_) return;
-    if (!job.on && !orders.empty()) { if (!scan.done && !scan_begin()) { orders.clear(); tell("fail", "The game's parts aren't loaded yet. Drive a little and try again"); return; } if (scan.on) return; job.on = true; job.o = orders.front(); orders.erase(orders.begin()); job.tries = 0; job.w = nullptr; job.spare = -2; filling = 0; job.list.clear(); job.at = 0; next(0); }
+    if (!job.on && !orders.empty()) { static double hold = 0; if ((hold -= dt) > 0) return; if (!scan.done && !scan_begin()) { hold = 2; if (!std::erase_if(orders, [](const Order& q) { return !q.near_; })) return; tell("fail", "The game's parts aren't loaded yet. Drive a little and try again"); return; } if (scan.on) return; for (auto& o : orders) prepare(o); job.on = true; job.o = orders.front(); orders.erase(orders.begin()); job.tries = 0; job.w = nullptr; job.spare = -2; filling = 0; job.list.clear(); job.at = 0; next(0); }
     if (job.on) step(dt);
+    static double thin = 0; static int looks = 0;  // looked before the game had everything? Once more then
+    if (looked && !reading && !job.on && orders.empty() && looks < 3) { if ((thin += dt) > 8) { thin = 0; int have = 0; for (auto& q : spares) have += q.there(); if (have || !file_time(home + "\\mods\\textures\\vice_spare_1_c.dgtex")) looks = 3; else { ++looks; looked = false; read_now(); } } } else thin = 0;
 }
 void request(vise_str_view_t p);
 void VISE_CALL on_request(void*, vise_str_view_t, vise_str_view_t p) { const ULONGLONG t = GetTickCount64(); request(p); if (const ULONGLONG ms = GetTickCount64() - t; ms > 40) line("SLOW %.12s: %llu ms", p.data ? p.data : "", ms); }
@@ -480,8 +505,10 @@ void request(vise_str_view_t p) {
     if (s.rfind("edit ", 0) == 0) { send_edit(s.substr(5)); return; } if (s.rfind("part ", 0) == 0) { if (pieces.size() < 60000) pieces += s.substr(5); return; } if (s.rfind("paint ", 0) == 0) { start_painting(s.substr(6)); return; }
     if (s == "ready") { if (!scan.done && !scan.on) scan_begin(); if (!looked && !reading) read_now(); return; }
     const bool other = s.rfind("next ", 0) == 0; if (other) s.replace(0, 4, "wear");
-    if (sscanf(s.c_str(), "wear %llx %llx %llx %llx %llx", &a, &b, &m, &x, &y) == 5) { Order o{Order::WEAR, {{a, b}, m}, x, y, 0}; { const std::string t = s.substr(s.find_last_of(' ') + 1); if (t.size() == 8 && t.find_first_not_of("0123456789ABCDEF") == std::string::npos) o.tint = (uint32_t)std::stoul(t, nullptr, 16); } last_wear = o; lift_want = lifted = false; o.other = other; std::erase_if(orders, [&](const Order& q) { return q.car == o.car; }); orders.push_back(o); }
-    else if (sscanf(s.c_str(), "off %llx %llx %llx", &a, &b, &m) == 3) { const Order o{Order::OFF, {{a, b}, m}, 0, 0, 0}; last_wear = o; lift_want = lifted = false; std::erase_if(orders, [&](const Order& q) { return q.car == o.car; }); orders.push_back(o); }
+    if (sscanf(s.c_str(), "wear %llx %llx %llx %llx %llx", &a, &b, &m, &x, &y) == 5) { Order o{Order::WEAR, {{a, b}, m}, x, y, 0}; { const std::string t = s.substr(s.find_last_of(' ') + 1); if (t.size() == 8 && t.find_first_not_of("0123456789ABCDEF") == std::string::npos) o.tint = (uint32_t)std::stoul(t, nullptr, 16); } last_wear = o; lift_want = lifted = false; o.other = other; add_order(o); }
+    else if (sscanf(s.c_str(), "off %llx %llx %llx", &a, &b, &m) == 3) { const Order o{Order::OFF, {{a, b}, m}, 0, 0, 0}; last_wear = o; lift_want = lifted = false; add_order(o); }
+    // near: a car around you. here: you got in one that has its wrap already
+    else if (char how[8] = {}; sscanf(s.c_str(), "%7[a-z] %llx %llx %llx %llx %llx", how, &a, &b, &m, &x, &y) == 6 && (!strcmp(how, "near") || !strcmp(how, "here"))) { Order o{Order::WEAR, {{a, b}, m}, x, y, 0}; const std::string t = s.substr(s.find_last_of(' ') + 1); if (t.size() == 8 && only(t, "0123456789ABCDEF")) o.tint = (uint32_t)std::stoul(t, nullptr, 16); if (how[0] == 'n') { if (orders.size() < 40) { o.near_ = true; add_order(o); } } else if (!(last_wear.car == o.car) || last_wear.color != o.color) { last_wear = o; lift_want = lifted = false; } }
 }
 // Before the game has seen any file: films of wraps that were painted over or deleted while it ran the last time.
 void sweep() {
@@ -493,7 +520,7 @@ void sweep() {
 }  // namespace
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* h, vise_plugin_info_v1* info) {
     if (!h || !info || h->abi_major != VISE_ABI_MAJOR || h->abi_minor < 6 || h->size < offsetof(vise_host_api_v1, target_image) + sizeof h->target_image) return VISE_ERR_ABI_MISMATCH;
-    if (const auto st = vise::fill_info(info, "vice-wraps", "0.22.5", "vice-wraps"); st != VISE_OK) return st; info->abi_minor = 6; host = h; sweep();
+    if (const auto st = vise::fill_info(info, "vice-wraps", "0.24.0", "arcanne"); st != VISE_OK) return st; info->abi_minor = 6; host = h; sweep();
     static constexpr char name[] = "vicewraps:order"; vise_handle_t t{}, e{}; if (const auto st = h->register_tick(h->ctx, &on_tick, nullptr, &t); st != VISE_OK) return st; if (const auto st = h->subscribe_event(h->ctx, {name, sizeof name - 1}, &on_request, nullptr, &e); st != VISE_OK) return st;
     vise_handle_t u{}; if (h->size >= offsetof(vise_host_api_v1, register_hud) + sizeof h->register_hud && h->register_hud) h->register_hud(h->ctx, &on_hud, nullptr, &u); return VISE_OK;  // without it the menu draws the box by itself
 }

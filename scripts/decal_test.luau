@@ -2451,6 +2451,49 @@ local ROWS: { [string]: Row } = {
             d.o = math.floor(v + 0.5)
         end)
     end },
+    m_style = { label = "Style", options = { "Original", "One Color", "Gradient", "Round" }, which = function()
+        return Set.c.kind + 1
+    end,
+    pick = function(i)
+        Set.c_edit(function(c)
+            c.kind = i - 1
+            c.at = if i < 3 then 1 else c.at
+        end)
+    end },
+    m_hue = { label = "Tone", unit = "", low = 0, high = 360, by = 5, still = true, get = function()
+        return Set.c[Set.c.at][1]
+    end,
+    set = function(v)
+        Set.c_hsv(1, v)
+    end },
+    m_vivid = { label = "Vivid", unit = "%", low = 0, high = 100, by = 5, still = true, get = function()
+        return Set.c[Set.c.at][2]
+    end,
+    set = function(v)
+        Set.c_hsv(2, v)
+    end },
+    m_bright = { label = "Bright", unit = "%", low = 0, high = 100, by = 5, still = true, get = function()
+        return Set.c[Set.c.at][3]
+    end,
+    set = function(v)
+        Set.c_hsv(3, v)
+    end },
+    m_way = { label = "Angle", unit = "deg", low = -180, high = 180, by = 15, still = true, get = function()
+        return Set.c.way
+    end,
+    set = function(v)
+        Set.c_edit(function(c)
+            c.way = math.floor(v + 0.5)
+        end, true)
+    end },
+    m_detail = { label = "Look", options = { "Flat Color", "Keep Light and Dark" }, which = function()
+        return if Set.c.keep then 2 else 1
+    end,
+    pick = function(i)
+        Set.c_edit(function(c)
+            c.keep = i == 2
+        end)
+    end },
     which = { label = "Selected", value = function()
         local it = current()
         return if it and car then string.format("%d of %d: %s", chosen, #car.list, name_of(it)) else "No decals yet"
@@ -2631,7 +2674,7 @@ local function page(name: string, icon: string, parts: { any })
             y += 7
             for _, id in ipairs(part) do
                 local row = ROWS[id]
-                local kind = if id == "where" then "car" elseif string.sub(id, 1, 5) == "setup" then "setup" elseif string.sub(id, 1, 4) == "wrap" then "wrap" elseif string.sub(id, 1, 5) == "mlist" then "mlist" elseif not row then id elseif row.options then "chips" elseif row.get then "number" else "step"
+                local kind = if id == "where" then "car" elseif id == "m_two" or id == "m_inks" then "inks" elseif string.sub(id, 1, 5) == "setup" then "setup" elseif string.sub(id, 1, 4) == "wrap" then "wrap" elseif string.sub(id, 1, 5) == "mlist" then "mlist" elseif not row then id elseif row.options then "chips" elseif row.get then "number" else "step"
                 local h = if kind == "car" then 128 elseif kind == "setup" then 66 elseif id == "wrapmore" then 37 elseif kind == "mlist" then 45 elseif kind == "wrap" then 75 else 37
                 table.insert(spots, { kind = kind, id = id, x = 16, y = y, w = W - 32, h = h })
                 y += h
@@ -2661,9 +2704,18 @@ page("Settings", "settings", {
 page("Decals", "sticker", {
     { "mlist1", "mlist2", "mlist3", "mlist4", "mlistmore" },
     { "m_layer", "m_size", "m_turn", "m_solid" },
-    { buttons = { { "madd", "Add Decal", "plus", 2.7, true }, { "mflip", "Flip it left and right", "arrow-left-right" }, { "mcopy", "Make a copy of it", "copy" }, { "mtwin", "On both sides", "flip-horizontal-2" }, { "mcover", "Cover the whole car with it", "car" }, { "mglass", "Over the windows too", "car-window" }, { "mgone", "Take it off", "trash-2" } } },
+    { buttons = { { "madd", "Add Decal", "plus", 2.5, true }, { "mcolor", "Change its color", "palette" }, { "mflip", "Flip it left and right", "arrow-left-right" }, { "mcopy", "Make a copy of it", "copy" }, { "mtwin", "On both sides", "flip-horizontal-2" }, { "mcover", "Cover the whole car with it", "car" }, { "mglass", "Over the windows too", "car-window" }, { "mgone", "Take it off", "trash-2" } } },
     { buttons = { { "mundo", "Undo", "rotate-ccw", 1.3, true }, { "mpaint", "Paint It", "sparkles", 2.4, true } } },
 })
+-- Its color. This one takes the place of the page of decals while it is open.
+page("Color", "palette", {
+    { "m_style" },
+    { "m_two", "m_inks", "m_hue", "m_vivid", "m_bright", "m_way" },
+    { "m_detail" },
+    { buttons = { { "mcdone", "Done", "check", 1.6, true }, { "mcswap", "Swap the two colors", "arrow-left-right" }, { "mundo", "Undo", "rotate-ccw" }, { "mpaint", "Paint It", "sparkles", 2.4, true } } },
+})
+Set.P_COLOR = table.remove(PAGES)
+Set.P_MAIN = PAGES[5]
 Set.TABS, Set.ORDER = 3, { 2, 5, 4 }
 Set.shine = 1
 -- The parts of the car seen from above, front to the left: picture, name, and where it answers clicks (left, top, right, bottom).
@@ -2797,7 +2849,7 @@ Set.M_AXES = { -- right, up and out of each side, on the car
     { { 0, -1, 0 }, { 0, 0, 1 }, { -1, 0, 0 } }, { { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } }, { { -1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 } },
     { { -1, 0, 0 }, { 0, 0, 1 }, { 0, 1, 0 } }, { { 1, 0, 0 }, { 0, 0, 1 }, { 0, -1, 0 } },
 }
-Set.m_press = { madd = true, mflip = true, mcopy = true, mtwin = true, mcover = true, mglass = true, mgone = true, mundo = true, mpaint = true, wmove = true, wnew = true }
+Set.m_press = { madd = true, mflip = true, mcopy = true, mcolor = true, mcdone = true, mcswap = true, mtwin = true, mcover = true, mglass = true, mgone = true, mundo = true, mpaint = true, wmove = true, wnew = true }
 function Set.m_empty(id: string): any
     return { id = id, stamp = "", car = Set.w.car, list = {}, gone = {}, lib = {}, grid = {}, sel = 0, from = 0, undo = {}, adding = false, wait = nil, busy = false, busy_until = 0, note = "", key = "", key_due = 0, lost = {} }
 end
@@ -2835,8 +2887,12 @@ vise.events.on("vwpacks:reply", function(p: any)
             end
             Set.m_fit()
         end
+    elseif p.kind == "tinted" or p.kind == "looks" then
+        Set.c_reply(p)
+    elseif p.kind == "keys" and Set.flipping then
+        Set.flipping.keys = (Set.flipping.keys or "") .. " " .. tostring(p.keys)
     elseif p.kind == "flipped" then
-        Set.m_flipped(p.ok == true, tostring(p.keys))
+        Set.m_flipped(p.ok == true, tostring(p.keys), p)
     elseif p.kind == "added" and k.want then
         if p.ok == true and type(p.id) == "string" then
             k.want.id = p.id
@@ -2961,7 +3017,7 @@ function Set.m_layer(by: number)
 end
 -- Or drag it in the list. "row_drag": where it was taken hold of, in the menu's own measure.
 function Set.m_hold(id: string, y: number) -- the button went down on a row
-    local i, row = Set.m_row(id), PAGES[5].spots[(tonumber(string.sub(id, 6)) or 0) + 1]
+    local i, row = Set.m_row(id), Set.P_MAIN.spots[(tonumber(string.sub(id, 6)) or 0) + 1]
     Set.row_drag = if i and row and not Set.m.adding and Set.m.sel == i then { from = y, off = y - row.y, y = row.y, on = false, due = 0, was = Set.m } else nil
 end
 function Set.m_dragging(y: number) -- every moment while it is down
@@ -2982,7 +3038,7 @@ function Set.m_dragging(y: number) -- every moment while it is down
         Set.m_keep()
         g.on = true
     end
-    local spots, n = PAGES[5].spots, #m.list
+    local spots, n = Set.P_MAIN.spots, #m.list
     local top = spots[2].y
     local rows = math.min(4, n - m.from)
     g.y = math.clamp(y - g.off, top - 22, top + rows * 45 - 45 + 22)
@@ -3021,7 +3077,7 @@ function Set.m_drop()
     end
 end
 function Set.m_fit() -- up to four decals, and a line to go through more
-    local m, spots = Set.m, PAGES[5].spots
+    local m, spots = Set.m, Set.P_MAIN.spots
     if m.adding and m.view then -- tiles
         m.from = math.clamp(m.from, 0, math.max(0, math.ceil(Set.p_tiles() / 8) * 8 - 8))
     end
@@ -3043,7 +3099,7 @@ function Set.m_fit() -- up to four decals, and a line to go through more
         for i = 7, #spots do
             spots[i].y += move
         end
-        PAGES[5].h += move
+        Set.P_MAIN.h += move
     end
 end
 function Set.m_dirty(): boolean
@@ -3099,6 +3155,12 @@ function Set.m_works(id: string): boolean
         return #m.undo > 0 and not m.busy and not m.adding
     elseif id == "mpaint" then
         return Set.m_dirty() and not m.busy and not m.wait and not m.adding and (m.id ~= "new" or #m.list > 0)
+    elseif id == "mcdone" then
+        return true
+    elseif id == "mcswap" then
+        return Set.m_can() and Set.c.kind > 1
+    elseif id == "mcolor" then
+        return Set.m_can() and (Set.m_now().flags or 0) // 4 % 2 == 0
     elseif id == "mcopy" then -- not a pattern over the whole car, nor one that cuts a hole
         return Set.m_can() and not Set.m_covers(Set.m_now()) and (Set.m_now().flags or 0) // 4 % 2 == 0
     elseif id == "mtwin" then
@@ -3175,20 +3237,24 @@ function Set.m_changes(): { string }?
     end
     for _, d in ipairs(m.list) do
         if d.new or d.changed then
-            -- An order can't say that a decal is flipped: vice-wraps-packs.asi sees to it before (see m_give). A new one gets another key then.
+            -- An order can't say that a decal is flipped or colored: vice-wraps-packs.asi sees to it before (see m_give). A new one gets
+            -- another key then. A copy of one that is on the wrap has its picture from there.
             local how, key = (d.flags or 0) % 4, d.key
-            if d.new and d.from then -- a copy of one that is on the wrap
-                key = "c" .. d.from .. "~" .. how
-                if not table.find(flips, "c " .. d.from .. " " .. how) then
-                    table.insert(flips, "c " .. d.from .. " " .. how)
+            local dye = if d.look and (d.from or string.sub(d.look, 1, 1) ~= "0") then d.look else nil
+            if d.new and (d.from or how > 0 or dye) then
+                local what = tostring(d.from or d.key) .. " " .. how .. " " .. (dye or "-")
+                key = (if d.from then "c" else "") .. tostring(d.from or d.key) .. "z" .. how .. (dye or "")
+                what = (if d.from then "c " else "a ") .. what
+                if not table.find(flips, what) then
+                    table.insert(flips, what)
                 end
-            elseif d.new and how > 0 then
-                key = d.key .. "~" .. how
-                if not table.find(flips, "a " .. d.key .. " " .. how) then
-                    table.insert(flips, "a " .. d.key .. " " .. how)
+            elseif not d.new then
+                if d.flipped then
+                    table.insert(flips, "m " .. d.i .. " " .. how .. " -")
                 end
-            elseif d.flipped and not d.new then
-                table.insert(flips, "m " .. d.i .. " " .. how)
+                if d.dyed then
+                    table.insert(flips, "t " .. d.i .. " 0 " .. d.look)
+                end
             end
             table.insert(out, string.format("%s %s %d %.4f %.4f %.4f %.4f %.2f %.0f %d", if d.new then "A" else "M", if d.new then key else tostring(d.i), d.s, d.x, d.y, d.w, d.h, d.t, d.o, d.twin + (if Set.m_glass(d) then 10 else 0)))
         end
@@ -3205,14 +3271,20 @@ function Set.m_changes(): { string }?
     end
     table.insert(orders, "paint " .. (if m.id == "new" then "new " .. string.sub(m.car, 36) else m.id .. " " .. m.stamp))
     if #flips > 0 then
-        orders.flip = "flip " .. m.id .. " " .. table.concat(flips, " ")
+        orders.flip = {}
+        for i = 1, #flips, 90 do -- a message can only be so long
+            local last = i + 90 > #flips
+            table.insert(orders.flip, (if last then "flip " .. m.id .. " " .. (if m.id == "new" then "-" else m.stamp) .. " " else "flipmore ") .. table.concat(flips, " ", i, math.min(#flips, i + 89)))
+        end
     end
     return orders
 end
 function Set.m_give(orders: any)
     if orders.flip then
-        Set.flipping = { orders = orders, stop = clock + 15 }
-        vise.events.emit("vwpacks:order", orders.flip)
+        Set.flipping = { orders = orders, stop = clock + 60 }
+        for _, one in ipairs(orders.flip) do
+            vise.events.emit("vwpacks:order", one)
+        end
         return
     end
     if string.sub(orders[#orders], 1, 9) == "paint new" then
@@ -3222,24 +3294,188 @@ function Set.m_give(orders: any)
         Set.m_order(one)
     end
 end
-function Set.m_flipped(ok: boolean, keys: string) -- the flips are ready: now it can be painted
+function Set.m_flipped(ok: boolean, keys: string, p: any) -- the flips are ready: now it can be painted
     local one = Set.flipping
     Set.flipping = nil
     if not one then
         return
     elseif not ok then
-        Set.m_painted({ ok = false, text = "The pictures couldn't be made ready. Is vice-wraps-packs.asi in the plugins folder?" })
+        Set.m_painted({ ok = false, text = if p.known == false then "This wrap was changed in Vice Wraps.exe. Open this page again" else "The pictures couldn't be made ready. Is vice-wraps-packs.asi in the plugins folder?" })
         return
     end
     local new: { [string]: string } = {}
-    for old, key in string.gmatch(keys, "(%x+~%d)=(%x+)") do
+    for old, key in string.gmatch((one.keys or "") .. " " .. keys, "(%x+z%d%x*)=(%x+)") do
         new[old] = key
     end
     local orders = {}
     for i, text in ipairs(one.orders) do
-        orders[i] = string.gsub(text, "%x+~%d", new)
+        orders[i] = string.gsub(text, "%x+z%d%x*", new)
+        if type(p.stamp) == "string" and p.stamp ~= "" then -- a new picture in the wrap's file: it is known by this now
+            local id = string.match(orders[i], "^paint (%x+) %S+$")
+            orders[i] = if id then "paint " .. id .. " " .. p.stamp else orders[i]
+        end
     end
     Set.m_give(orders)
+end
+-- ---- colors ----
+-- d.look: how a decal is colored, as text for plugins/vice-wraps-packs.asi: which kind (0 as it is, 1 one color, 2 a gradient, 3 a round
+-- one), two colors, whether the picture's light and dark stay, and the direction. d.dyed: it was changed here. The plugin makes the
+-- picture that is drawn on the car meanwhile. Set.c: the same for the chosen one, with colors as hue, vivid and bright.
+Set.INKS = { "000000", "2b2b2e", "7d8085", "c9ccd1", "ffffff", "d3121c", "ff6a00", "ffcf00", "1fa83a", "00b8a9", "1450d8", "7a1fd0", "ff2d95" }
+Set.C_NAMES = { "Black", "Dark Gray", "Gray", "Silver", "White", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink" }
+function Set.c_rgb(c: { number }): { number }
+    local out = {}
+    for i, turn in ipairs({ 0, 240, 120 }) do
+        out[i] = c[3] / 100 * (1 - c[2] / 100 * (1 - math.clamp(math.abs((c[1] + turn) % 360 / 60 - 3) - 1, 0, 1)))
+    end
+    return out
+end
+function Set.c_hex(c: { number }): string
+    local q = Set.c_rgb(c)
+    return string.format("%02x%02x%02x", math.floor(q[1] * 255 + 0.5), math.floor(q[2] * 255 + 0.5), math.floor(q[3] * 255 + 0.5))
+end
+function Set.c_of(hex: string, hue: number?): { number }
+    local q = {}
+    for i = 1, 3 do
+        q[i] = (tonumber(string.sub(hex, i * 2 - 1, i * 2), 16) or 0) / 255
+    end
+    local high, low = math.max(q[1], q[2], q[3]), math.min(q[1], q[2], q[3])
+    local gap, h = high - low, hue or 0
+    if gap > 0 then
+        h = 60 * (if high == q[1] then ((q[2] - q[3]) / gap) % 6 elseif high == q[2] then (q[3] - q[1]) / gap + 2 else (q[1] - q[2]) / gap + 4)
+    end
+    return { h, if high > 0 then gap / high * 100 else 0, high * 100 }
+end
+Set.c_last = { Set.c_of("000000"), Set.c_of("ff2d95") } -- what was picked before, for the next one
+function Set.c_read(look: string?): any
+    local c: any = { table.clone(Set.c_last[1]), table.clone(Set.c_last[2]), kind = 0, keep = false, way = 0, at = 1 }
+    if look and #look == 17 then
+        c.kind = tonumber(string.sub(look, 1, 1)) or 0
+        if c.kind > 0 then
+            c[1] = Set.c_of(string.sub(look, 2, 7))
+            c.keep = string.sub(look, 14, 14) == "1"
+        end
+        if c.kind > 1 then
+            c[2] = Set.c_of(string.sub(look, 8, 13))
+            c.way = tonumber(string.sub(look, 15)) or 0
+            c.way = if c.way > 180 then c.way - 360 else c.way
+        end
+    end
+    return c
+end
+function Set.c_text(c: any): string
+    return if c.kind == 0 then "00000000000000000" else c.kind .. Set.c_hex(c[1]) .. (if c.kind > 1 then Set.c_hex(c[2]) else "000000") .. (if c.keep then "1" else "0") .. string.format("%03d", if c.kind == 2 then c.way % 360 else 0)
+end
+Set.c = Set.c_read(nil)
+Set.c_made, Set.c_ask = {} :: { [string]: string }, nil -- the pictures that are ready, and the one that is being made
+function Set.c_edit(how: (any) -> (), slides: boolean?) -- slides: Undo was seen to when the slider was pressed
+    if not Set.m_can() then
+        return
+    elseif not slides then
+        Set.m_keep()
+    end
+    local c = Set.c
+    how(c)
+    Set.c_last = { table.clone(c[1]), table.clone(c[2]) }
+    Set.m_change(function(d)
+        d.base, d.look, d.dyed = d.base or d.pic, Set.c_text(c), true
+        Set.c_saw = d.look
+    end)
+end
+function Set.c_hsv(i: number, v: number)
+    Set.c_edit(function(c)
+        c.kind = math.max(c.kind, 1)
+        c[c.at][i] = v
+    end, true)
+end
+function Set.c_open(open: boolean)
+    PAGES[5] = if open then Set.P_COLOR else Set.P_MAIN
+    if open then
+        Set.c.at = 1
+    end
+end
+function Set.c_from(d: any): string? -- where the plugin finds its picture the way it was made
+    local n = if d.new then d.from else d.i
+    local pic = string.match(d.base or d.pic, "^wd_(%x+)%.png$")
+    if n and Set.m.id ~= "new" then
+        return Set.m.id .. " " .. n .. " " .. (pic or "00000000")
+    end
+    return if pic then "new - " .. pic else nil
+end
+function Set.c_tick() -- every moment while the menu is open
+    local m, d = Set.m, Set.m_now()
+    if page_no ~= 5 or m.adding or m.id == "" then
+        Set.c_open(false)
+    end
+    if page_no ~= 5 or m.wait then
+        return
+    elseif m.id ~= "new" and m.id ~= "" and m.looks_of ~= m.list and not m.looks_of then -- how those on it are colored now
+        m.looks_of = m.list
+        vise.events.emit("vwpacks:order", "looks " .. m.id)
+    end
+    if d and (Set.c_on ~= d or Set.c_saw ~= d.look) then -- another one, or Undo
+        local at = if Set.c_on == d then Set.c.at else 1
+        Set.c_on, Set.c_saw, Set.c = d, d.look, Set.c_read(d.look)
+        Set.c.at = if Set.c.kind > 1 then at else 1
+    end
+    local ask = Set.c_ask
+    if ask and clock > ask.stop then
+        Set.c_ask = nil
+        m.note, m.note_until = "No colors: is the new vice-wraps-packs.asi in the plugins folder?", clock + 8
+        Set.c_wait = clock + 5
+        return
+    elseif ask or clock < (Set.c_wait or 0) then
+        return
+    end
+    local slides = Set.sliding ~= nil or holding ~= nil
+    for pass = 1, 2 do -- the one you are at first
+        for _, one in ipairs(m.list) do
+            if one.dyed and (pass == 2 or one == d) and one.has ~= one.look then
+                local from = Set.c_from(one)
+                local key = tostring(from) .. "|" .. tostring(one.look)
+                local plain = one.new and not one.from and string.sub(one.look, 1, 1) == "0"
+                if plain or Set.c_made[key] or not from then
+                    one.pic = if plain then one.base else Set.c_made[key] or one.pic
+                    one.show, one.has = one.pic, one.look
+                elseif not (slides and one == d) or one.quick ~= one.look then
+                    local quick = slides and one == d
+                    Set.c_ask = { stop = clock + 8 }
+                    vise.events.emit("vwpacks:order", "tint " .. from .. " " .. one.look .. (if quick then " 1" else " 0"))
+                    return
+                end
+            end
+        end
+    end
+end
+function Set.c_reply(p: any)
+    if p.kind == "looks" then
+        for i, look in string.gmatch(if p.id == Set.m.id then tostring(p.list) else "", "(%d+)=(%x+)") do
+            for _, d in ipairs(Set.m.list) do
+                if d.i == tonumber(i) and not d.new and not d.dyed then
+                    d.look = look
+                end
+            end
+        end
+        return
+    end
+    Set.c_ask = nil
+    if p.ok ~= true then
+        Set.c_wait = clock + 3
+        Set.m.note, Set.m.note_until = "That picture couldn't be colored", clock + 5
+        for _, d in ipairs(Set.m.list) do -- don't ask again and again
+            if d.dyed and d.look == p.look and Set.c_from(d) == p.src then
+                d.has = d.look
+            end
+        end
+    elseif p.quick ~= true then
+        Set.c_made[p.src .. "|" .. p.look] = p.pic
+    else
+        for _, d in ipairs(Set.m.list) do
+            if d.dyed and d == Set.m_now() and Set.c_from(d) == p.src then
+                d.pic, d.quick, d.has, d.show = p.pic, p.look, nil, d.show or d.base
+            end
+        end
+    end
 end
 -- Leaving the page, the menu or the car keeps what you did: it is painted meanwhile. Undo first to drop it.
 function Set.m_leave()
@@ -3254,7 +3490,7 @@ function Set.m_leave()
 end
 function Set.m_saving() -- every moment
     if Set.flipping and clock > Set.flipping.stop then
-        Set.m_flipped(false, "")
+        Set.m_flipped(false, "", {})
     end
     local one = Set.saving
     if one and clock > one.stop then
@@ -4296,6 +4532,12 @@ function Set.m_button(id: string, p: string)
         table.insert(m.list, d)
         m.sel, m.zz, m.note, m.note_until = #m.list, nil, "Copied. Drag it where you want it", clock + 5
         Set.m_show()
+    elseif id == "mcolor" or id == "mcdone" then
+        Set.c_open(id == "mcolor")
+    elseif id == "mcswap" then
+        Set.c_edit(function(c)
+            c[1], c[2] = c[2], c[1]
+        end)
     elseif id == "mflip" then
         Set.m_keep()
         Set.m_change(function(d)
@@ -4385,7 +4627,7 @@ function Set.m_draw(main: any, second: any, a: number) -- the box around the cho
             w, h = w * k, h * k
         end
         if w > 4 and h > 4 and w < 4000 and h < 4000 then
-            Set.m_picture(d.pic, cx - w / 2, cy - h / 2, w, h, a * 0.85 * math.clamp(d.o / 100, 0.15, 1))
+            Set.m_picture(d.show or d.pic, cx - w / 2, cy - h / 2, w, h, a * 0.85 * math.clamp(d.o / 100, 0.15, 1))
         end
     end
     for _, pass in ipairs({ { { 0, 0, 0 }, 5, 0.5 }, { main, 2.4, if can then 1 else 0.5 } }) do
@@ -4433,7 +4675,7 @@ local function fit_screen(top_only: boolean)
     local vw, vh = vise.ui.viewport_size()
     screen_w, screen_h = if vw > 0 then vw else 1920, if vh > 0 then vh else 1080
     K = menu.size / 100 * math.clamp(screen_h / 1080, 0.7, 3)
-    K = math.min(K, screen_h / (math.max(PAGES[2].h, PAGES[4].h, PAGES[5].h, 630) + 60), screen_w / W) -- the longest page has to fit
+    K = math.min(K, screen_h / (math.max(PAGES[2].h, PAGES[4].h, Set.P_MAIN.h, 630) + 60), screen_w / W) -- the longest page has to fit
     px = math.clamp(px, 0, math.max(0, screen_w - W * K))
     py = math.clamp(py, 0, math.max(0, screen_h - (if top_only then HEAD else height()) * K))
 end
@@ -4604,6 +4846,11 @@ local function hit(x: number, y: number): (string, string)
                     end
                 end
                 return s.id, ""
+            elseif s.id == "m_two" then
+                return s.id, if x < LEFT_X or x >= RIGHT_X then "" elseif Set.c.kind < 2 or x < (LEFT_X + RIGHT_X) / 2 then "ink101" else "ink102"
+            elseif s.id == "m_inks" then
+                local i = math.floor((x - LEFT_X) / ((RIGHT_X - LEFT_X) / #Set.INKS)) + 1
+                return s.id, if i >= 1 and i <= #Set.INKS then "ink" .. i else ""
             elseif s.kind == "key" then
                 return s.id, if x >= LEFT_X and x < RIGHT_X then "ask" else ""
             elseif s.kind == "colors" then
@@ -4712,9 +4959,19 @@ local function press(id: string, p: string)
         if page_no == 5 then
             Set.m_leave()
         end
+        Set.c_open(false)
         page_no = Set.ORDER[n]
         Set.w_ask = -10
         Set.m_fit()
+    elseif string.sub(p, 1, 3) == "ink" then
+        if n > 100 then
+            Set.c.at = n - 100
+        else
+            Set.c_edit(function(c)
+                c.kind = math.max(c.kind, 1)
+                c[c.at] = Set.c_of(Set.INKS[n], c[c.at][1])
+            end)
+        end
     elseif p == "flash" then
         Set.flash()
     elseif id == "wmove" or id == "wnew" or string.sub(id, 1, 2) == "mu" or string.sub(id, 1, 5) == "mlist" or Set.m_press[id] then
@@ -4878,6 +5135,7 @@ vise.on_tick(function(dt: number)
         Set.m_frame()
         run_mouse()
         Set.run_keys()
+        Set.c_tick()
         Set.m_keys()
         Set.m_send()
                 Set.run_wraps()
@@ -4947,7 +5205,7 @@ vise.on_unload(function(reason)
 end)
 
 local LETTERS = type((vise.ui :: any).draw_text_px) == "function" and type((vise.ui :: any).measure_text_px) == "function"
-local VERSION = "0.23.0" -- of Vice Wraps: this menu and the other one
+local VERSION = "0.24.0" -- of Vice Wraps: this menu and the other one
 type Paint = { number }
 -- The back, the cards, the buttons, how much a button changes under the mouse, the text, and the quieter text.
 local PAINTS: { { back: Paint, card: Paint, button: Paint, hot: number, text: Paint, quiet: Paint, edge: Paint } } = {
@@ -5126,7 +5384,7 @@ vise.ui.on_hud(function()
             end
         end
         rect(32 + far, y + 6, 54, 31, { 0.30, 0.33, 0.38 }, 6)
-        Set.m_picture(one.pic, math.floor(px + (34 + far) * K), math.floor(py + (y + 6) * K), math.floor(50 * K), math.floor(30 * K), show)
+        Set.m_picture(one.show or one.pic, math.floor(px + (34 + far) * K), math.floor(py + (y + 6) * K), math.floor(50 * K), math.floor(30 * K), show)
         text(98 + far, y + 21.5, one.name, 14.5, paint.text, if on then 1 else 0, 0, W - 250 - far)
         local side = if Set.m.adding then "" elseif one.lock then "Locked" elseif one.new or one.changed then "Not painted yet" elseif Set.m_covers(one) then "Whole car" else Set.M_SIDE[one.s + 1]
         text(W - 38, y + 21.5, side, 12.5, if on or one.new or one.changed then main else paint.quiet, 0, 2)
@@ -5347,12 +5605,54 @@ vise.ui.on_hud(function()
                 tip = { if id ~= "clear" then words elseif sure then "Click again to remove all" else "Remove all decals", s.x + s.w / 2, y }
             end
         elseif s.kind ~= "button" then
-            local label = if row then row.label elseif s.kind == "colors" then "Color" else "Opens With"
-            local a = if string.sub(id, 1, 2) == "m_" then (if Set.m_can() then 1 else 0.4) elseif id == "along" or id == "up" or id == "spin" or id == "where" or id == "which" then (if has then 1 else 0.4) else 1
+            local label = if row then row.label elseif id == "m_two" then "Color" elseif id == "m_inks" then "Pick" elseif s.kind == "colors" then "Color" else "Opens With"
+            local a = if string.sub(id, 1, 2) == "m_" then (if not Set.m_can() or (id == "m_way" and Set.c.kind ~= 2) or (id ~= "m_way" and ROWS.m_style and Set.c.kind == 0 and (s.kind == "inks" or id == "m_hue" or id == "m_vivid" or id == "m_bright" or id == "m_detail")) then 0.4 else 1) elseif id == "along" or id == "up" or id == "spin" or id == "where" or id == "which" then (if has then 1 else 0.4) else 1
             local icons: any = { which = "layers", picture = "image", size = "ruler", along = "move-horizontal", up = "move-vertical", spin = "rotate-cw", colors = "palette", hue = "palette",
-                m_layer = "layers", m_size = "scaling", m_turn = "rotate-cw", m_solid = "droplet", look = "sun-moon", solid = "droplet", size_of = "scaling", key = "keyboard", units = "ruler", tips = "message-circle-question-mark", shine = "car-window", far = "eye-off", shape = "car" }
+                m_layer = "layers", m_size = "scaling", m_turn = "rotate-cw", m_solid = "droplet", m_style = "palette", m_two = "droplet", m_inks = "brush", m_hue = "palette", m_vivid = "sparkles", m_bright = "lightbulb", m_way = "rotate-cw", m_detail = "layers", look = "sun-moon", solid = "droplet", size_of = "scaling", key = "keyboard", units = "ruler", tips = "message-circle-question-mark", shine = "car-window", far = "eye-off", shape = "car" }
             chip(icons[id] or icons[s.kind] or "settings", label, mid, a, page_no >= 4)
-            if s.kind == "chips" then
+            if id == "m_two" then -- the color it has, or both and what is between them
+                local c, wide = Set.c, RIGHT_X - LEFT_X
+                local one, two = Set.c_rgb(c[1]), Set.c_rgb(c[2])
+                rect(LEFT_X, y + 4, wide, 28, one, 9, a)
+                if c.kind > 1 then
+                    rect(LEFT_X + wide / 2, y + 4, wide / 2, 28, two, 9, a)
+                    for i = 0, 39 do
+                        rect(LEFT_X + 12 + i * (wide - 24) / 40, y + 4, (wide - 24) / 40 + 0.6, 28, UI.mix(one, two, (i + 0.5) / 40), 0, a)
+                    end
+                end
+                ring(LEFT_X, y + 4, wide, 28, paint.edge, 9, 1)
+                local function mark(x: number, w: number, words: string, col: any, on: boolean)
+                    local ink: Paint = if bright(col) > 0.5 then { 0.05, 0.05, 0.06 } else { 1, 1, 1 }
+                    text(x + w / 2, mid, words, 13, ink, if on then 2 else 0, 1, w - 12, a)
+                    if on or (here and part ~= "") then
+                        ring(x + 2, y + 6, w - 4, 24, if on then main else paint.quiet, 7, if on then 2.5 else 1)
+                    end
+                end
+                if c.kind > 1 then
+                    mark(LEFT_X, 112, if c.kind == 3 then "Middle" else "First", one, c.at == 1)
+                    mark(RIGHT_X - 112, 112, if c.kind == 3 then "Outside" else "Second", two, c.at == 2)
+                elseif c.kind == 1 then
+                    mark(LEFT_X, wide, "#" .. string.upper(Set.c_hex(c[1])), one, false)
+                else
+                    mark(LEFT_X, wide, "Pick a color", one, false)
+                end
+            elseif s.kind == "inks" then
+                local each_one = (RIGHT_X - LEFT_X) / #Set.INKS
+                local now = Set.c_hex(Set.c[Set.c.at])
+                for i, hex in ipairs(Set.INKS) do
+                    local cx, on = LEFT_X + (i - 0.5) * each_one, Set.c.kind > 0 and hex == now
+                    local hot = here and part == "ink" .. i
+                    local big = if on or hot then 11 else 9.5
+                    rect(cx - big, mid - big, big * 2, big * 2, Set.c_rgb(Set.c_of(hex)), big, if Set.m_can() then 1 else 0.4)
+                    ring(cx - big, mid - big, big * 2, big * 2, paint.edge, big, 1)
+                    if on then
+                        ring(cx - 14, mid - 14, 28, 28, paint.text, 14, 2)
+                    end
+                    if hot then
+                        tip = { Set.C_NAMES[i], cx, y + 4 }
+                    end
+                end
+            elseif s.kind == "chips" then
                 local options, on = row.options :: { string }, (row.which :: any)()
                 local w = (RIGHT_X - LEFT_X) / #options
                 rect(LEFT_X, y + 4, RIGHT_X - LEFT_X, 28, groove, 9, a)
@@ -5396,7 +5696,13 @@ vise.ui.on_hud(function()
                 local from = TRACK_X + (if low < 0 then TRACK_W / 2 else 0)
                 small(LEFT_X, y + 5, "-", here and part == "less", a)
                 small(TRACK_X + TRACK_W + 14, y + 5, "+", here and part == "more", a)
-                if id == "hue" then
+                if id == "m_hue" or id == "m_vivid" or id == "m_bright" then -- what each place on it would give
+                    local c = Set.c[Set.c.at]
+                    for i = 0, 31 do
+                        local k = (i + 0.5) / 32
+                        rect(TRACK_X + i * TRACK_W / 32, mid - 3, TRACK_W / 32 + 0.5, 6, Set.c_rgb(if id == "m_hue" then { k * 360, 90, 100 } elseif id == "m_vivid" then { c[1], k * 100, math.max(c[3], 35) } else { c[1], c[2], k * 100 }), 0, a)
+                    end
+                elseif id == "hue" then
                     for i = 0, 31 do
                         rect(TRACK_X + i * TRACK_W / 32, mid - 3, TRACK_W / 32 + 0.5, 6, color(i * 360 / 32, false))
                     end
@@ -5446,7 +5752,7 @@ vise.ui.on_hud(function()
         text(227, y + 31, "more", 12.5, paint.quiet, 0, 0)
         text(W - 20, y + 31, "Hold right mouse to look around", 12.5, paint.quiet, 0, 2)
     elseif menu.tips then
-        text(20, y + 30, if typing and string.sub(typing, 1, 5) == "setup" then "Type a name, then Enter.  Esc cancels" elseif page_no == 5 then (if Set.m.id == "" then "These are the decals of the wrap your car wears" elseif Set.m.adding then "Your own pack: a folder of pictures in Decal Packs" elseif Set.m_covers(Set.m_now()) then "It covers the whole car. Drag on the car to slide it" else "Drag the box on the car. Hold right mouse to look around") elseif page_no == 2 then (if #Set.w.list > 0 then "Click a wrap to put it on this car" else "Wraps are made in Decal Designer") elseif page_no == 3 and not typing then "Click a setup to put all of its decals on this car" elseif typing then "Type a number, then Enter.  Esc cancels" else "Click a number to type it.  Hold right mouse to look around.  Drag the top to move this", 12.5, paint.quiet, 0, 0, W - 40)
+        text(20, y + 30, if typing and string.sub(typing, 1, 5) == "setup" then "Type a name, then Enter.  Esc cancels" elseif page_no == 5 then (if Set.m.id == "" then "These are the decals of the wrap your car wears" elseif PAGES[5] == Set.P_COLOR then (if Set.c.kind == 0 then "The colors the picture came with" elseif Set.c.kind > 1 then "Click an end of the bar to change that color" else "Drag the box on the car, or click another decal") elseif Set.m.adding then "Your own pack: a folder of pictures in Decal Packs" elseif Set.m_covers(Set.m_now()) then "It covers the whole car. Drag on the car to slide it" else "Drag the box on the car. Hold right mouse to look around") elseif page_no == 2 then (if #Set.w.list > 0 then "Click a wrap to put it on this car" else "Wraps are made in Decal Designer") elseif page_no == 3 and not typing then "Click a setup to put all of its decals on this car" elseif typing then "Type a number, then Enter.  Esc cancels" else "Click a number to type it.  Hold right mouse to look around.  Drag the top to move this", 12.5, paint.quiet, 0, 0, W - 40)
     end
     if UI.missing then
         text(W - 20, y + 8, "Copy scripts\\vice_wraps for the icons", 12, { 1, 0.5, 0.45 }, 1, 2)

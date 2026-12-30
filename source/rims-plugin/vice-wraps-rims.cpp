@@ -106,10 +106,7 @@ void make_list() {
     // a bundle: how many, how many, where the list is
     if (const uint64_t b = record_of(kLip)) for (auto& q : settings(b)) { uint64_t at = 0; memcpy(&at, q.w + 6, 8); const uint32_t n = q.w[4]; std::vector<uint32_t> v(n && n == q.w[5] && n <= 40 ? n : 0); if (v.empty() || !copy_in(at, v.data(), n * 4ull)) continue; Finish f{"Chrome Lip", "A chrome edge around a colored middle", {}, {}}; for (uint32_t h : v) if (const uint64_t r = record_of(h)) f.parts.push_back({read(r).slot, h}); if (!f.parts.empty()) list.push_back(f); break; }
 }
-// What there is and what this car has, for finding out why something doesn't look right. Only when there is a file "rims-data.txt" next to
-// this plugin already: it has bits of the game's memory in it.
-void write_down(const std::vector<uint64_t>& worn) {
-    if (FILE* there = fopen((folder(1) + "\\rims-data.txt").c_str(), "r")) fclose(there); else return;
+void write_down(const std::vector<uint64_t>& worn) {  // what there is and what this car has, in case it doesn't look right
     FILE* f = fopen((folder(1) + "\\rims-data.txt").c_str(), wrote ? "a" : "w"); if (!f) return;
     const auto show = [&](const char* what, uint64_t rec) { const Worn w = read(rec); fprintf(f, "%s %08X slot %08X", what, w.hash, w.slot); for (auto& q : settings(rec)) { fprintf(f, " |"); for (int i = 2; i < 12; ++i) fprintf(f, " %X", q.w[i]); } fputc('\n', f); };
     if (!wrote) { fprintf(f, "Vice Wraps rims 3\nparts %u\n", scan.count); for (auto& p : found) show("part", p.rec); show("factory", record_of(kFactoryChrome)); }
@@ -172,11 +169,15 @@ void VISE_CALL on_wrap(void*, vise_str_view_t, vise_str_view_t p) {  // what the
 void VISE_CALL on_paint(void*, vise_str_view_t, vise_str_view_t p) {  // and how that went
     const std::string s(p.data ? p.data : "", p.data ? p.len : 0); if (!busy || s.find("\"busy\"") != std::string::npos) { busy_for = 0; return; } todo.push_back(s.find("\"done\"") != std::string::npos ? "worn" : "idle");
 }
+void VISE_CALL on_near(void*, vise_str_view_t, vise_str_view_t p) {  // a car you aren't in has its wrap on
+    const std::string s(p.data ? p.data : "", p.data ? std::min<size_t>(p.len, 200) : 0); unsigned long long a = 0, b = 0, m = 0; if (sscanf(s.c_str(), "{\"car\":\"%llx %llx\",\"model\":\"%llx\"", &a, &b, &m) != 3 || s.find("\"ok\":true") == std::string::npos) return; char t[80]; snprintf(t, sizeof t, "nearby %016llX %016llX %016llX", a, b, m); if (todo.size() < 64) todo.push_back(t);
+}
+void shows_ours(const Guid& c) { read_book(); std::vector<uint64_t> v; if (on_car(c.a, c.b, &v)) for (uint64_t r : v) if (const Worn w = read(r); w.hash && book.count({c.model, w.hash})) live.insert(w.hash); }
 void VISE_CALL on_tick(void*, double dt) {
     now_s += dt; look_again(); if (busy && (busy_for += dt) > 120) busy = false;
     for (const std::string& s : std::exchange(todo, {})) {
         unsigned long long a = 0, b = 0, m = 0;
-        if (s == "worn") { read_book(); std::vector<uint64_t> v; if (on_car(wearing.a, wearing.b, &v)) for (uint64_t r : v) if (const Worn w = read(r); w.hash && book.count({wearing.model, w.hash})) live.insert(w.hash); busy = false; }
+        if (s == "worn") { shows_ours(wearing); busy = false; } else if (sscanf(s.c_str(), "nearby %llx %llx %llx", &a, &b, &m) == 3) shows_ours({a, b, m});
         else if (s == "idle") busy = false; else if (unsigned w = 0; sscanf(s.c_str(), "put %llx %llx %llx %u", &a, &b, &m, &w) == 4) { if (scan.done && (a || b)) put(a, b, m, w); } else if (sscanf(s.c_str(), "clean %llx %llx %llx", &a, &b, &m) == 3 && (a || b)) clean({a, b, m});
     }
     if (scan.on) { step(); return; } if (waiting.empty() || !scan.done) return; const std::string s = waiting; waiting.clear(); unsigned long long a = 0, b = 0; if (sscanf(s.c_str(), "%llx %llx", &a, &b) == 2 && (a || b)) tell(a, b);
@@ -188,8 +189,8 @@ void VISE_CALL on_request(void*, vise_str_view_t, vise_str_view_t p) {
 }
 }  // namespace
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* h, vise_plugin_info_v1* info) {
-    if (!h || !info || h->abi_major != VISE_ABI_MAJOR || h->abi_minor < 3 || h->size < offsetof(vise_host_api_v1, emit_event) + sizeof h->emit_event) return VISE_ERR_ABI_MISMATCH; if (const auto st = vise::fill_info(info, "vice-wraps-rims", "0.23.0", "arcanne"); st != VISE_OK) return st; info->abi_minor = 3; host = h;
+    if (!h || !info || h->abi_major != VISE_ABI_MAJOR || h->abi_minor < 3 || h->size < offsetof(vise_host_api_v1, emit_event) + sizeof h->emit_event) return VISE_ERR_ABI_MISMATCH; if (const auto st = vise::fill_info(info, "vice-wraps-rims", "0.24.0", "arcanne"); st != VISE_OK) return st; info->abi_minor = 3; host = h;
     static constexpr char n[] = "vwrims:order"; vise_handle_t t{}, e{}; if (const auto st = h->register_tick(h->ctx, &on_tick, nullptr, &t); st != VISE_OK) return st; if (const auto st = h->subscribe_event(h->ctx, {n, sizeof n - 1}, &on_request, nullptr, &e); st != VISE_OK) return st;
-    static constexpr char o[] = "vicewraps:order", q[] = "vicewraps:paint"; vise_handle_t x{}, y{}; h->subscribe_event(h->ctx, {o, sizeof o - 1}, &on_wrap, nullptr, &x); h->subscribe_event(h->ctx, {q, sizeof q - 1}, &on_paint, nullptr, &y); return VISE_OK;
+    static constexpr char o[] = "vicewraps:order", q[] = "vicewraps:paint"; vise_handle_t x{}, y{}; h->subscribe_event(h->ctx, {o, sizeof o - 1}, &on_wrap, nullptr, &x); h->subscribe_event(h->ctx, {q, sizeof q - 1}, &on_paint, nullptr, &y); static constexpr char z[] = "vicewraps:near"; vise_handle_t w{}; h->subscribe_event(h->ctx, {z, sizeof z - 1}, &on_near, nullptr, &w); return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*) {}

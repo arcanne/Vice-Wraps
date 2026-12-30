@@ -15,6 +15,8 @@ Your own decals and window tints for cars in GTA VI story mode. Turn any picture
 - Cover the whole car with one pattern, like camo or stripes
 - Put them over the windows and windshield too
 - Move, resize, flip, copy and repaint them in game with the mouse
+- Change their color in game: one color, a gradient, or a round one
+- Cars near you get their wraps back after you load, before you get in
 - Pick from six decal packs with 48 decals, or make your own packs
 
 **Window tints**
@@ -43,7 +45,7 @@ Offline story mode only.
 ## Install
 
 1. Close the game and back up your save.
-2. Copy everything in the zip into the folder that has VISE's `plugins` and `scripts` folders: your `Grand Theft Auto VI` folder, or with Tequila the `Tequila` folder.
+2. Copy everything in the zip into the folder that has VISE's `plugins` and `scripts` folders: your `Grand Theft Auto VI` folder, or with Tequila the `Tequila` folder. Copy by hand: Tequila's Mods page skips `Vice Wraps.exe`.
    - **With VISE 1.2.2:** also copy `vise-textures.asi` from `Only for VISE 1.2.2` into `plugins`. Without it, decals you add while playing stay black until you restart.
 3. Open `Vice Wraps.exe` and click the car button at the top left. It measures every car, which takes about 10 minutes and only has to be done once.
 4. Drop a picture into the window, give it a name and press **Send to Game**.
@@ -69,6 +71,7 @@ You can change the Home and End keys in each menu's settings.
 - Step 3 downloads [OpenRAGE](https://github.com/Two-Play/openrage) from its GitHub page to read the game's files. It only reads them.
 - With Chrome Wheels on, a few other cars in traffic can get chrome rims too, until you restart.
 - To share a wrap, send the `.vww` file from `My Decals\Wraps`. To use one, put it there and open `Vice Wraps.exe` once.
+- Two cars of the same model can't show different wraps at the same time.
 - Decals on windows sometimes need a game restart to show.
 - Cracks across windshield decals are new, and may not line up perfectly with the game's own.
 - To remove the mod, follow the steps at the end of `READ ME FIRST.txt` in the zip.

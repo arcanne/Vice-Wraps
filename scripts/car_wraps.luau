@@ -38,6 +38,11 @@ local menu_until = 0 -- the Wraps page is open until then, unless it asks again
 local here: string? = nil -- the car you sit in
 local here_veh: string? = nil
 local here_model, note, failed = "", "", false
+-- Cars around you that wore a wrap last time get it back too, before you get in: car -> which one, while that is being done.
+local near: { [string]: { at: number, id: string, veh: string, stop: number } } = {}
+local near_tries: { [string]: number } = {}
+local near_veh: { [string]: string } = {}
+local in_world: number? = nil -- since when you are there
 
 local function show(title: string, text: string, seconds: number)
     a, b, shown_until = title, text, clock + seconds
@@ -47,7 +52,7 @@ end
 -- Decals on the windows: thin sheets Vice Wraps.exe made for this car, each a prop pinned to it.
 -- ---------------------------------------------------------------------------
 type Sheet = { e: string, kind: string, hidden: boolean, at: { number }, seen: boolean, missed: number, gone: boolean, look: number, told: string, n: number, on: any, tries: number, next: number }
-type Film = { veh: string, list: { Sheet }, whole: { [number]: boolean }, what: string, id: string, again: number, look: number, name: string, drawn: number, asked: number, swaps: { [number]: string }, redo: boolean, next_ask: number }
+type Film = { veh: string, list: { Sheet }, whole: { [number]: boolean }, what: string, id: string, again: number, look: number, name: string, drawn: number, asked: number, swaps: { [number]: string }, redo: boolean, next_ask: number, rest: number? }
 type Pane = { side: string, bones: { { i: number, y: number, top: number, moved: boolean } }, low: boolean }
 local films: { [string]: Film } = {} -- car -> what is on its windows
 local wanted: { [string]: { veh: string, glass: string, id: string? } } = {}
@@ -684,7 +689,12 @@ vise.events.on("wtints:reply", function(p: any)
         plate_text = tostring(p.plate)
     end
 end)
+local reading = 0 -- one plate at a time: until then somebody is at it
 local function car_key(veh: string, key: string, model: string): string
+    while clock < reading do
+        WAIT(50)
+    end
+    reading = clock + 4
     plate_for = key
     for _ = 1, 6 do
         plate_text = nil
@@ -696,9 +706,11 @@ local function car_key(veh: string, key: string, model: string): string
             end
         end
         if plate_text and plate_text ~= "" then
+            reading = 0
             return model .. ":" .. plate_text
         end
     end
+    reading = 0
     return ""
 end
 
@@ -765,11 +777,41 @@ vise.events.on("vicewraps:paint", function(m: any)
 end)
 
 local function wear(key: string, model: string, w: Wrap, at: number)
+    near[key] = nil
     pending = { key = key, at = at }
     asked = clock + 10
     remember(looked[key] or "", w.id) -- right away: it holds even when this script starts again meanwhile
     vise.events.emit("vicewraps:order", "wear " .. string.sub(key, 1, 33) .. " " .. model .. " " .. w.mask .. " " .. w.color .. " " .. (w.tint or "0"))
 end
+
+local function order_for(how: string, key: string, w: Wrap): string
+    return how .. " " .. string.sub(key, 1, 33) .. " " .. string.sub(key, 36) .. " " .. w.mask .. " " .. w.color .. " " .. (w.tint or "0")
+end
+vise.events.on("vicewraps:near", function(p: any)
+    if type(p) ~= "table" or type(p.car) ~= "string" or type(p.model) ~= "string" then
+        return
+    end
+    local key = p.car .. ":-" .. p.model
+    local one = near[key]
+    near[key] = nil
+    if not one then
+        return
+    elseif p.ok ~= true then
+        looked[key] = nil -- when you get in it is tried again
+        return
+    end
+    for i, w in wraps_for(p.model) do
+        if w.id == one.id then
+            on[key] = i
+            wanted[key] = { veh = one.veh, glass = w.glass or "", id = w.id }
+            vise.log("[Vice Wraps] a car nearby has " .. w.name .. " on")
+            if key == here then
+                vise.events.emit("vicewraps:order", order_for("here", key, w))
+                state()
+            end
+        end
+    end
+end)
 
 -- The car's own number, and its model, since the game uses numbers again.
 local function key_of(veh: string, model: string): string
@@ -917,18 +959,25 @@ vise.on_tick(function(_dt: number)
             if key ~= here then
                 here, here_model, here_veh = key, model, veh
                 failed, note = false, ""
+                local w = if key and on[key] then wraps_for(model)[on[key]] else nil
+                if key and w then -- the plugin has to know which car is yours: the menu moves decals on that one
+                    vise.events.emit("vicewraps:order", order_for("here", key, w))
+                end
                 state()
             end
-            if veh and not told_watch then
+            local ok, ped = native("PLAYER::PLAYER_PED_ID", "->h")
+            in_world = if ok and type(ped) == "string" and there(ped) then in_world or clock else nil
+            local ready = in_world ~= nil and clock > in_world + 1.5
+            if ready and not told_watch then
                 told_watch = true
                 vise.events.emit("vicewraps:order", "watch")
             end
-            if veh and #wraps > 0 and not told_ready then
+            if ready and #wraps > 0 and not told_ready then
                 told_ready = true
-                vise.events.emit("vicewraps:order", "ready") -- it gets ready while you drive
+                vise.events.emit("vicewraps:order", "ready") -- it gets ready right away
             end
             local list = if veh then wraps_for(model) else {}
-            if veh and key and #list > 0 and clock > 20 and looked[key] == nil and not asked then
+            if veh and key and ready and #list > 0 and looked[key] == nil and not asked and not near[key] then
                 looked[key] = car_key(veh, string.sub(key, 1, 33), model)
                 local id, back = kept[looked[key]], 0
                 for i, w in list do
@@ -963,7 +1012,7 @@ local function look_for_borrowed(veh: any)
     local model = model_hex(veh)
     local key = key_of(veh, model)
     seen[key] = seen[key] or clock + 20
-    if not on[key] and clock < seen[key] then
+    if not on[key] and not near[key] and not (pending and pending.key == key) and clock < seen[key] then
         vise.events.emit("vwrims:order", "clean " .. string.sub(key, 1, 33) .. " " .. model)
     end
 end
@@ -1014,6 +1063,80 @@ vise.on_tick(function(_dt: number)
     end
 end)
 
+-- The cars around you. The plate tells which one wore a wrap: other people's cars never do.
+local function wears_another(key: string, model: string, id: string): boolean -- all cars of one model share the pictures
+    for other, at in on do
+        local w = if at > 0 and other ~= key and string.sub(other, 36) == model then wraps_for(model)[at] else nil
+        if w and w.id ~= id and (other == here or (films[other] and there(films[other].veh)) or (near_veh[other] and there(near_veh[other]))) then
+            return true
+        end
+    end
+    for other, one in near do
+        if other ~= key and string.sub(other, 36) == model and one.id ~= id then
+            return true
+        end
+    end
+    return false
+end
+local function dress(veh: any)
+    if type(veh) ~= "string" or not there(veh) then
+        return
+    end
+    local model = model_hex(veh)
+    local list = wraps_for(model)
+    local key = key_of(veh, model)
+    near_veh[key] = veh
+    if #list == 0 or key == here or on[key] or near[key] or (near_tries[key] or 0) >= 2 then
+        return
+    end
+    if looked[key] == nil then
+        local plate = car_key(veh, string.sub(key, 1, 33), model)
+        if key == here or on[key] or looked[key] ~= nil then
+            return
+        end
+        looked[key] = plate
+    end
+    local id = kept[looked[key] or ""]
+    for i, w in if id then list else {} do
+        if w.id == id and not wears_another(key, model, w.id) and there(veh) then
+            near[key] = { at = i, id = w.id, veh = veh, stop = clock + 60 }
+            near_tries[key] = (near_tries[key] or 0) + 1
+            vise.events.emit("vicewraps:order", order_for("near", key, w))
+            return
+        end
+    end
+end
+vise.on_tick(function(_dt: number)
+    while true do
+        if vise.native.available() and in_world and clock > in_world + 1.5 and next(kept) ~= nil and #wraps > 0 then
+            for key, one in table.clone(near) do
+                if clock > one.stop then
+                    near[key], looked[key] = nil, nil
+                end
+            end
+            for key, veh in table.clone(near_veh) do -- gone: the game uses its number again
+                if not there(veh) then
+                    near_veh[key], near_tries[key] = nil, nil
+                    if key ~= here then
+                        on[key], looked[key], near[key] = nil, nil, nil
+                    end
+                end
+            end
+            local ok, last = native("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h")
+            dress(if ok then last else nil)
+            local got, ped = native("PLAYER::PLAYER_PED_ID", "->h")
+            local fine, all = false, nil :: any
+            if got and type(ped) == "string" and there(ped) then
+                fine, all = pcall(cars_around, ped)
+            end
+            for _, veh in if fine and all then all else {} do
+                dress(veh)
+            end
+        end
+        WAIT(700)
+    end
+end)
+
 vise.on_tick(function(_dt: number)
     if shine == 3 then
         keep_shine() -- also when it went back to that by itself
@@ -1033,7 +1156,10 @@ vise.on_tick(function(_dt: number)
             end
         end
         for key, film in table.clone(films) do
-            if there(film.veh) then
+            if there(film.veh) and key ~= here and clock < (film.rest or 0) then
+                continue
+            elseif there(film.veh) then
+                film.rest = clock + 0.6
                 look_after(key, film)
             else
                 take_off(key)

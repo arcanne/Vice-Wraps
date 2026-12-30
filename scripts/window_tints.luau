@@ -1,4 +1,4 @@
--- Vice Wraps 0.23.0: Window Tints for GTA VI 1.0.2.1 (VISE, offline story mode)
+-- Vice Wraps 0.24.0: Window Tints for GTA VI 1.0.2.1 (VISE, offline story mode)
 -- Needs plugins\window-tints.asi, which fits the parts and reads the mouse. This file is the menu. The pictures of your car
 -- come from Vice Wraps.exe, by way of plugins\vice-wraps.asi; without them it shows a plain car from above.
 --
@@ -2078,7 +2078,7 @@ end)
 -- Panel
 -- ---------------------------------------------------------------------------
 local LETTERS = type((vise.ui :: any).draw_text_px) == "function" and type((vise.ui :: any).measure_text_px) == "function"
-local VERSION = "0.23.0" -- of Vice Wraps: this menu and the other one
+local VERSION = "0.24.0" -- of Vice Wraps: this menu and the other one
 type Paint = { number }
 -- The back, the cards, the buttons, how much a button changes under the mouse, the text, and the quieter text.
 local PAINTS: { { back: Paint, card: Paint, button: Paint, hot: number, text: Paint, quiet: Paint, edge: Paint } } = {
