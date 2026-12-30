@@ -1,4 +1,4 @@
--- Vice Wraps 0.22.5: Window Tints for GTA VI 1.0.2.1 (VISE, offline story mode)
+-- Vice Wraps 0.23.0: Window Tints for GTA VI 1.0.2.1 (VISE, offline story mode)
 -- Needs plugins\window-tints.asi, which fits the parts and reads the mouse. This file is the menu. The pictures of your car
 -- come from Vice Wraps.exe, by way of plugins\vice-wraps.asi; without them it shows a plain car from above.
 --
@@ -103,7 +103,7 @@ local ROWS: { Row } = {
 }
 
 type Parts = { [string]: string } -- slot -> part code
-type Car = { orig: Parts, now: Parts, picks: Parts, rgb: { number }, model: string, key: string? } -- key: model and license plate
+type Car = { orig: Parts, now: Parts, picks: Parts, rgb: { number }, model: string, key: string?, tail: { number }? } -- key: model and license plate. tail: red, green, blue and strength (0 to 100) of the light behind the tail lights
 local cars: { [string]: Car } = {}
 
 local parts: { [string]: { string } } = {} -- slot -> part codes
@@ -125,7 +125,7 @@ local dirty: string? = nil -- car whose changes still have to be remembered
 local dirty_at = 0.0
 local auto_apply = vise.storage.get("auto_apply") == true
 -- Saved looks: every tint that was picked, and the glow of the lights when it was changed.
-type Look = { name: string, picks: Parts, rgb: { number }? }
+type Look = { name: string, picks: Parts, rgb: { number }?, tail: { number }?, rims: string? } -- rims: "" for how the car came, nil in looks from before 0.27: those leave them alone
 local MOST_LOOKS = 8
 local looks: { Look } = {}
 do
@@ -351,7 +351,7 @@ local function load_car(veh: string): (Car, boolean)
     local old = cars[veh]
     local car: Car
     if record then
-        car = { orig = table.clone(record.orig), now = now, picks = table.clone(record.picks), rgb = if old then old.rgb else { 255, 255, 255 }, model = name }
+        car = { orig = table.clone(record.orig), now = now, picks = table.clone(record.picks), rgb = if old then old.rgb else { 255, 255, 255 }, model = name, tail = if old then old.tail else nil, key = if old then old.key else nil }
         vise.log("[Window Tints] remembered this car's tint")
     elseif old then
         old.now = now
@@ -465,7 +465,14 @@ local function restore(veh: string, which: string)
 end
 
 local function set_rgb(veh: string)
-    local c = cars[veh].rgb
+    local car: any = cars[veh]
+    local c = car.rgb
+    -- Braking or hitting something makes the lights white again. The color is given again and again (see keep_glow), one step of
+    -- 255 apart each time, so that it isn't taken for the one that is there already.
+    car.turn = not car.turn
+    if car.turn and not (c[1] == 255 and c[2] == 255 and c[3] == 255) then
+        c = { c[1], c[2], if c[3] > 0 then c[3] - 1 else 1 }
+    end
     pcall(vise.native.call, "GRAPHICS::_SET_LIGHTS_COLOR_FOR_ENTITY", "h,i32,i32,i32->", veh, c[1], c[2], c[3])
 end
 
@@ -475,9 +482,10 @@ end
 
 -- The game doesn't tell the glow of a car's lights, so it is remembered by the car's model and license plate.
 local glow_save_at: number? = nil
-local glows: { { key: string, rgb: { number } } } = {}
+local glows: { { key: string, rgb: { number }, tail: { number }? } } = {}
 for _, g in ipairs(stored("glows")) do
     if type(g) == "table" and type(g.key) == "string" and type(g.rgb) == "table" and #g.rgb == 3 then
+        g.tail = if type(g.tail) == "table" and #g.tail == 4 then g.tail else nil
         table.insert(glows, g)
     end
 end
@@ -508,8 +516,8 @@ local function remember_glow(car: Car)
             table.remove(glows, i)
         end
     end
-    if not plain_glow(car.rgb) then
-        table.insert(glows, { key = car.key :: string, rgb = table.clone(car.rgb) })
+    if not plain_glow(car.rgb) or car.tail then
+        table.insert(glows, { key = car.key :: string, rgb = table.clone(car.rgb), tail = if car.tail then table.clone(car.tail) else nil })
         if #glows > 60 then
             table.remove(glows, 1)
         end
@@ -519,15 +527,16 @@ end
 -- Puts the glow back on a car you got into. Tells whether there was one.
 local function bring_glow(veh: string, car: Car): boolean
     car.key = car.key or plate_key(veh, car.model)
-    if plain_glow(car.rgb) then
+    if plain_glow(car.rgb) and not car.tail then
         for _, g in ipairs(glows) do
             if g.key == car.key then
                 car.rgb = table.clone(g.rgb)
+                car.tail = if g.tail then table.clone(g.tail) else nil
             end
         end
     end
     if plain_glow(car.rgb) or not Vehicle.is_valid_vehicle(veh) then
-        return false
+        return car.tail ~= nil
     end
     set_rgb(veh)
     return true
@@ -542,9 +551,29 @@ local function change_glow(veh: string, rgb: { number }?)
     remember_glow(car)
 end
 
+-- The game makes the glow white again whenever it does something to the lights: braking, or hitting something. So it is given
+-- every frame on the car you are in, and four times a second on others you gave one.
+local keep_others_at = 0.0
+local function keep_glow()
+    local on = if current then cars[current] else nil
+    if current and on and not plain_glow(on.rgb) and Vehicle.is_valid_vehicle(current) then
+        set_rgb(current)
+    end
+    if clock < keep_others_at then
+        return
+    end
+    keep_others_at = clock + 0.25
+    for veh, car in pairs(cars) do
+        if veh ~= current and not plain_glow(car.rgb) and Vehicle.is_valid_vehicle(veh) then
+            set_rgb(veh)
+        end
+    end
+end
+
 local function save_looks(): boolean
     return vise.storage.set("looks", looks) == true
 end
+local T: any -- below
 local function put_look(veh: string, look: Look)
     local car = cars[veh]
     if car.picks[FULL] and not look.picks[FULL] then
@@ -567,9 +596,18 @@ local function put_look(veh: string, look: Look)
         end
     end
     change_glow(veh, look.rgb)
+    car.tail = if look.tail and #look.tail == 4 then table.clone(look.tail) else nil
+    remember_glow(car)
+    if look.rims and veh == current then
+        T.rim_want(look.rims)
+    end
 end
 -- Does the car look like this one now?
 local function wears(car: Car, look: Look): boolean
+    local rims = T.rim_name()
+    if rims and look.rims and rims ~= look.rims then
+        return false
+    end
     for slot, code in pairs(look.picks) do
         if car.picks[slot] ~= code then
             return false
@@ -581,6 +619,11 @@ local function wears(car: Car, look: Look): boolean
         end
     end
     local a, b = car.rgb, look.rgb or { 255, 255, 255 }
+    for i = 1, 4 do
+        if (if car.tail then car.tail[i] else -1) ~= (if look.tail then look.tail[i] else -1) then
+            return false
+        end
+    end
     return a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
 end
 local function new_name(): string
@@ -619,11 +662,12 @@ local function press(name: string, veh: string?)
         say("Get in a car first")
     elseif what == "save" or what == "again" then
         local car = cars[veh]
-        if not next(car.picks) and plain_glow(car.rgb) then
-            say("Change a tint first, then save")
+        local rims = T.rim_name()
+        if not next(car.picks) and plain_glow(car.rgb) and not car.tail and (rims or "") == "" then
+            say("Change something first, then save")
             return
         end
-        local look: Look = { name = new_name(), picks = table.clone(car.picks), rgb = if plain_glow(car.rgb) then nil else table.clone(car.rgb) }
+        local look: Look = { name = new_name(), picks = table.clone(car.picks), rgb = if plain_glow(car.rgb) then nil else table.clone(car.rgb), tail = if car.tail then table.clone(car.tail) else nil, rims = rims }
         if what == "again" and looks[at] then
             look.name = looks[at].name
             looks[at] = look
@@ -639,7 +683,10 @@ local function press(name: string, veh: string?)
         say(looks[at].name .. " is on")
     elseif what == "stock" then
         restore(veh, "all")
+        T.rim_want("")
+        cars[veh].tail = nil
         change_glow(veh, nil)
+        remember_glow(cars[veh])
         say("Back to stock")
     end
 end
@@ -787,6 +834,36 @@ local function glow(which: number): Field
 end
 local FIELDS: { [string]: Field } = {
     red = glow(12), green = glow(13), blue = glow(14),
+    tail_hue = { label = "Any Color", unit = "", low = 0, high = 359, by = 5, get = function()
+        local on = if current then cars[current] else nil
+        return if on and on.tail then T.hue_of(on.tail) else 0
+    end,
+    set = function(v)
+        local on = if current then cars[current] else nil
+        if on then
+            local c = {}
+            for i, turn in ipairs({ 0, 240, 120 }) do
+                c[i] = math.floor(math.clamp(math.abs((v + turn) % 360 / 60 - 3) - 1, 0, 1) * 235 + 20.5)
+            end
+            on.tail = { c[1], c[2], c[3], if on.tail then on.tail[4] else 50 }
+            remember_glow(on)
+        else
+            say("Get in a car first")
+        end
+    end },
+    tail_power = { label = "Strength", unit = "%", low = 0, high = 100, by = 5, get = function()
+        local on = if current then cars[current] else nil
+        return if on and on.tail then on.tail[4] else 50
+    end,
+    set = function(v)
+        local on = if current then cars[current] else nil
+        if on and on.tail then
+            on.tail[4] = math.floor(v + 0.5)
+            remember_glow(on)
+        else
+            say(if on then "Pick a color first" else "Get in a car first")
+        end
+    end },
     auto = { label = "Auto Look", options = { "On", "Off" }, which = function()
         return if auto_apply then 1 else 2
     end,
@@ -860,7 +937,7 @@ local LEFT_X, RIGHT_X, BTN, BOX_X, BOX_W = 180, 510, 28, 426, 84
 local TRACK_X, TRACK_W = 222, 152
 local PAGES = { { name = "Windows", icon = "car-front" }, { name = "Lights", icon = "lightbulb" }, { name = "Looks", icon = "sparkles" }, { name = "Settings", icon = "settings" } }
 local page_no = 1
-local T: any = {
+T = {
     row = 0, -- the row of ROWS whose tints are shown; 0: none
     pats = false, -- the page with the patterns
     view = 0, -- the car from the front, or 1 from the back
@@ -882,15 +959,117 @@ local T: any = {
     ROW_OF = { w = 2, b = 3, f = 4, r = 5 },
     KINDS = { "All", "Favorites", "Smoke", "Front + Back", "Colors", "More" },
     GLOWS = {
-        { "White", 255, 255, 255 }, { "Warm", 255, 200, 110 }, { "Orange", 255, 130, 40 }, { "Red", 255, 40, 50 }, { "Pink", 255, 60, 150 },
-        { "Purple", 168, 80, 255 }, { "Blue", 60, 110, 255 }, { "Cyan", 40, 220, 210 }, { "Green", 70, 255, 100 },
+        { "White", 255, 255, 255 }, { "Warm", 255, 200, 110 }, { "Race Yellow", 255, 225, 40 }, { "Amber", 255, 165, 20 }, { "Orange", 255, 130, 40 }, { "Lava", 255, 75, 15 },
+        { "Red", 255, 40, 50 }, { "Hot Pink", 255, 20, 110 }, { "Pink", 255, 60, 150 }, { "Magenta", 255, 40, 235 }, { "Purple", 168, 80, 255 }, { "Blacklight", 95, 20, 255 },
+        { "Deep Blue", 15, 40, 255 }, { "Blue", 60, 110, 255 }, { "Ice Blue", 150, 205, 255 }, { "Cyan", 40, 220, 210 }, { "Green", 70, 255, 100 }, { "Toxic", 180, 255, 20 },
     },
+    -- For the tail lights: the color of the light, and which of the game's films goes on the lens with it.
+    TAILS = {
+        { "Stock red", 255, 30, 30 }, { "Orange", 255, 110, 15, "Orange" }, { "Yellow", 255, 200, 30, "Yellow" }, { "Green", 40, 255, 80, "Green" }, { "Cyan", 30, 220, 255, "Cyan" },
+        { "Blue", 30, 70, 255, "Blue" }, { "Purple", 150, 45, 255, "Purple" }, { "Pink", 255, 40, 150, "Pink" }, { "White", 255, 245, 235 },
+    },
+    TAIL = "95786AEB",
+    where = {} :: { [string]: any }, -- where the tail lights of a car are, on it
     BLACK = { Light = 0.50, Medium = 0.68, Deep = 0.80, Dark = 0.90, Limo = 0.95, Blackout = 0.97, Murdered = 1, Smoke = 0.65 },
     SAID = {
         ["Light Smoke"] = "Light gray", ["Medium Smoke"] = "Medium gray", ["Deep Smoke"] = "Dark gray", ["Dark Smoke"] = "Almost black",
         ["Limo Tint"] = "Black", Blackout = "Black", ["Murdered Out"] = "The blackest one", ["No Tint"] = "Clear glass",
     },
 }
+-- ---- the color of the tail lights ----
+-- The game has one glow for all lights of a car. So the tail lights get one of the game's films on the lens, and a light of our own
+-- right behind each of them. That one is there for as long as you are in the car.
+function T.film_for(name: string?): string?
+    local best: string? = nil
+    for _, code in parts[T.TAIL] or {} do
+        local label = labels[code] or ""
+        if name and string.match(label, "^%a+") == name and (not best or label == name .. " Tint") then
+            best = code
+        end
+    end
+    return best
+end
+function T.set_tail(n: number)
+    local car = if current then cars[current] else nil
+    local t = T.TAILS[n]
+    if not car then
+        say("Get in a car first")
+        return
+    end
+    local film, mine = T.film_for(t[5]), T.film_name(car)
+    if film then
+        wanted[T.TAIL], wanted_at = film, clock + 0.15
+    elseif T.COLORS[string.match(mine, "^%a+") or ""] and #buttons < 3 then -- the film of the color before. A smoked one stays
+        wanted[T.TAIL] = nil :: any
+        table.insert(buttons, T.TAIL)
+    end
+    car.tail = if n == 1 then nil else { t[2], t[3], t[4], if car.tail then car.tail[4] else 50 }
+    remember_glow(car)
+    say(if n == 1 then "The tail lights are as they came" else "Tail lights: " .. string.lower(t[1]) .. (if film or not t[5] then "" else ". The game has no film of it, so it's only the light"))
+end
+function T.film_name(car: Car): string
+    local code = wanted[T.TAIL] or car.picks[T.TAIL]
+    return if code then labels[code] or "" else ""
+end
+function T.hue_of(c: { number }): number
+    local most, least = math.max(c[1], c[2], c[3]), math.min(c[1], c[2], c[3])
+    if most == least then
+        return 0
+    end
+    local d = most - least
+    local h = if most == c[1] then (c[2] - c[3]) / d % 6 elseif most == c[2] then (c[3] - c[1]) / d + 2 else (c[1] - c[2]) / d + 4
+    return math.floor(h * 60 + 0.5) % 360
+end
+function T.find_tails(veh: string): { any }? -- both, on the car: right, front and up from its middle
+    local out: { any } = {}
+    for _, name in { "taillight_l", "taillight_r" } do
+        local hash = vise.joaat(name)
+        local ok, bone = pcall(vise.native.call, "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,i32->i32", veh, if hash >= 0x80000000 then hash - 0x100000000 else hash)
+        if ok and type(bone) == "number" and bone >= 0 then
+            local good, x, y, z = pcall(vise.native.call, "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", veh, bone)
+            if good and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+                local fine, a, b, c = pcall(vise.native.call, "ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS", "h,v3->v3", veh, x, y, z)
+                if fine and type(a) == "number" and type(b) == "number" and type(c) == "number" and b < -0.8 and math.abs(a) > 0.2 and math.abs(a) < 2 then
+                    table.insert(out, { a, b - 0.22, c })
+                end
+            end
+        end
+    end
+    if #out == 2 then
+        return out
+    end
+    -- without those bones: the corners at the back, by the car's size
+    local low, high = buffer.create(16), buffer.create(16)
+    local known, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+    if known and pcall(vise.native.call, "MISC::GET_MODEL_DIMENSIONS", "u64,buf,buf->", model, low, high) then
+        local x0, y0, z0 = buffer.readf32(low, 0), buffer.readf32(low, 4), buffer.readf32(low, 8)
+        local x1, z1 = buffer.readf32(high, 0), buffer.readf32(high, 8)
+        if x1 - x0 > 0.8 and x1 - x0 < 5 and y0 < -0.8 and z1 > z0 then
+            local side, up = (x1 - x0) / 2 * 0.74, z0 + (z1 - z0) * 0.52
+            return { { -side, y0 - 0.15, up }, { side, y0 - 0.15, up } }
+        end
+    end
+    return nil
+end
+function T.light_tails() -- every frame
+    local veh = current
+    local car = if veh then cars[veh] else nil
+    if not veh or not car or not car.tail then
+        return
+    end
+    local at = T.where[veh]
+    if at == nil then
+        at = T.find_tails(veh) or false
+        T.where = { [veh] = at }
+        vise.log("[Window Tints] tail lights " .. (if at then string.format("at %.2f %.2f %.2f", at[1][1], at[1][2], at[1][3]) else "weren't found"))
+    end
+    for _, p in at or {} do
+        local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", veh, p[1], p[2], p[3])
+        if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+            pcall(vise.native.call, "GRAPHICS::DRAW_LIGHT_WITH_RANGE", "v3,i32,i32,i32,f32,f32->", x, y, z, car.tail[1], car.tail[2], car.tail[3], 2.8, car.tail[4] * 3.0)
+        end
+    end
+end
 -- A color to show for a tint, or nil. The game doesn't tell the real ones, so these go by the names.
 T.COLORS = {
     Cyan = { 0.10, 0.72, 0.80 }, Blue = { 0.12, 0.30, 0.90 }, Green = { 0.12, 0.65, 0.28 }, Orange = { 0.98, 0.50, 0.10 },
@@ -1006,7 +1185,7 @@ function T.glow_name(rgb: { number }?): string?
     return name
 end
 -- A saved look, or a car's tints, in a few words: "Limo Tint, 2 more, purple glow".
-function T.summary(picks: Parts, rgb: { number }?): string
+function T.summary(picks: Parts, rgb: { number }?, tail: { number }?, rims: string?): string
     local out: { string }, more = {}, 0
     for i, row in ipairs(ROWS) do
         local code = if row.slot then picks[row.slot] else nil
@@ -1024,6 +1203,12 @@ function T.summary(picks: Parts, rgb: { number }?): string
     local g = T.glow_name(rgb)
     if g then
         table.insert(out, (if #out > 0 then string.lower(g) else g) .. " glow")
+    end
+    if tail then
+        table.insert(out, if #out > 0 then "tail lights" else "Tail lights")
+    end
+    if rims and rims ~= "" then
+        table.insert(out, (if #out > 0 then string.lower(rims) else rims) .. (if string.find(rims, "Wheels") then "" else " rims"))
     end
     return if #out == 0 then "Nothing changed" else table.concat(out, ", ")
 end
@@ -1135,8 +1320,137 @@ focus_on = function()
 end
 
 -- Where everything is, for a menu size of 100%. Drawing and clicking both go by this.
+-- Chrome rims: vice-wraps-rims.asi looks through the game's parts and fits them; this only shows what it found.
+T.rim = { open = false, list = {} :: { any }, on = 0, state = "", at = 0, tries = 0, busy = false, check = nil :: any }
+T.RIM_ROWS = 8
+function T.rim_ask() -- what there is and what this car has
+    if current then
+        T.rim.at, T.rim.busy = clock, true
+        vise.events.emit("vwrims:order", (if T.rim.open and visible then "look " else "peek ") .. handle_hex(current))
+    end
+end
+function T.rim_name(): string? -- what is on this car, "" for how it came; nil while that isn't known
+    local rim = T.rim
+    if not rim.known or rim.car ~= current then
+        return nil
+    end
+    return rim.want or (if rim.list[rim.on] then rim.list[rim.on].name else "")
+end
+function T.rim_want(name: string) -- by a look: as soon as it is known what there is
+    T.rim.want, T.rim.want_until = name, clock + 15
+    if not T.rim.known and not T.rim.busy then
+        T.rim_ask()
+    end
+end
+function T.rim_put(i: number, quiet: boolean?) -- 0: back to how the car came
+    local veh = current
+    if not veh or T.rim.busy or (i > 0 and not T.rim.list[i]) then
+        return
+    end
+    vise.events.emit("vwrims:order", "put " .. handle_hex(veh) .. " " .. T.model() .. " " .. i)
+    T.rim.on, T.rim.check = i, { at = clock + 1.1 }
+    if quiet then
+        return
+    end
+    say(if i > 0 then "Rims: " .. T.rim.list[i].name else "The rims are back to how they came")
+end
+function T.rim_tick() -- every frame
+    local rim = T.rim
+    if rim.car ~= current then
+        rim.car, rim.on, rim.check, rim.tries, rim.busy, rim.known, rim.want, rim.first = current, 0, nil, 0, false, false, nil, clock + 1.5
+        rim.state = if #rim.list > 0 then "" else rim.state
+        if rim.open and current then
+            T.rim_ask()
+        end
+    end
+    if rim.first and clock >= rim.first then -- once for every car you get in, so that looks know its rims
+        rim.first = nil
+        if current and not rim.known and not rim.busy then
+            T.rim_ask()
+        end
+    end
+    if rim.busy and not (visible and rim.open) and clock > rim.at + 4 then
+        rim.busy = false -- without the plugin, or still loading: a look asks again
+        if rim.want and clock < rim.want_until then
+            T.rim_ask()
+        end
+    end
+    if rim.want and current and rim.known and not rim.busy and not rim.check then
+        local name, at = rim.want, if rim.want == "" then 0 else nil
+        for i, f in rim.list do
+            at = if f.name == name then i else at
+        end
+        rim.want = nil
+        if not at then
+            say("The rims of this look aren't there")
+        elseif at ~= rim.on then
+            T.rim_put(at, true)
+        end
+    elseif rim.want and clock > rim.want_until then
+        rim.want = nil
+    end
+    if rim.check and clock >= rim.check.at then
+        rim.check = nil
+        T.rim_ask()
+    end
+    if visible and rim.open and current and rim.busy and clock > rim.at + 4 then -- no answer
+        rim.tries += 1
+        if rim.tries >= 3 then
+            rim.busy, rim.state = false, "vice-wraps-rims.asi is not in the plugins folder"
+        else
+            T.rim_ask()
+        end
+    end
+end
+vise.events.on("vwrims:reply", function(p: any)
+    local rim = T.rim
+    if type(p) ~= "table" or not current or rim.car ~= current then
+        return
+    end
+    if p.kind == "note" then
+        say(tostring(p.text))
+        return
+    end
+    rim.busy, rim.tries = false, 0
+    if p.kind == "problem" then
+        rim.state = tostring(p.text)
+        return
+    elseif p.kind ~= "rims" or type(p.list) ~= "table" then
+        return
+    end
+    if p.ok ~= true then
+        rim.state = "This car's parts can't be read"
+        return
+    end
+    local names: { [string]: number }, list = {}, {}
+    for _, f in p.list do
+        names[f.name] = (names[f.name] or 0) + 1
+        table.insert(list, { name = if names[f.name] > 1 then f.name .. " " .. names[f.name] else f.name, about = f.about })
+    end
+    rim.list = list
+    rim.known = true
+    if not rim.check then
+        rim.on = p.on
+    end
+    rim.state = if #list > 0 then "" else "No chrome found in the game's parts"
+end)
+function T.rim_rows(): { any }
+    local rim, rows = T.rim, {}
+    if #rim.list == 0 or rim.state ~= "" or not current then
+        return { { "norims", "norims", 96 } }
+    end
+    rim.page = math.clamp(rim.page or 1, 1, math.ceil(#rim.list / T.RIM_ROWS))
+    table.insert(rows, { "rim", "rim0", 52 })
+    for i = (rim.page - 1) * T.RIM_ROWS + 1, math.min(#rim.list, rim.page * T.RIM_ROWS) do
+        table.insert(rows, { "rim", "rim" .. i, 52 })
+    end
+    if #rim.list > T.RIM_ROWS then
+        table.insert(rows, { "rimpager", "rimpager", 34 })
+    end
+    return rows
+end
 function T.spots(): { Spot }
-    local key = page_no .. " " .. T.row .. " " .. tostring(T.pats) .. " " .. #looks .. " " .. (T.rows or 3)
+    local key = page_no .. " " .. T.row .. " " .. tostring(T.pats) .. " " .. #looks .. " " .. (T.rows or 3) .. (if T.rim.open then " rims " .. #T.rim.list .. " " .. T.rim.state .. tostring(current) .. (T.rim.page or 1) else "")
     if T.key == key then
         return T.now
     end
@@ -1163,17 +1477,21 @@ function T.spots(): { Spot }
     if page_no <= 2 and T.row > 0 then
         card({ { "back", "back", 40 } })
         card({ { "kinds", "kinds", 38 }, { "grid", "grid", (T.rows or 3) * 126 }, { "pager", "grid", 34 } })
+    elseif page_no == 1 and T.rim.open then
+        card({ { "back", "back", 40 } })
+        card(T.rim_rows())
     elseif page_no == 1 and T.pats then
         card({ { "back", "back", 40 } })
         card({ { "win", "r6", 56 }, { "win", "r7", 56 }, { "win", "r8", 56 }, { "win", "r9", 56 } })
     elseif page_no == 1 then
         card({ { "hero", "hero", 162 } })
-        card({ { "win", "r1", 56 }, { "win", "r2", 56 }, { "win", "r4", 56 }, { "win", "r5", 56 }, { "win", "r3", 56 }, { "more", "pats", 52, "Patterns", "layers" } })
+        card({ { "win", "r1", 56 }, { "win", "r2", 56 }, { "win", "r4", 56 }, { "win", "r5", 56 }, { "win", "r3", 56 }, { "more", "pats", 52, "Patterns", "layers" }, { "more", "rims", 52, "Chrome Rims", "disc-3" } })
         line({ { "save", "Save This Look", "bookmark" }, { "stock", "Back to Stock", "rotate-ccw" } })
     elseif page_no == 2 then
         card({ { "lights", "lights", 112 } })
         card({ { "win", "r10", 54 }, { "win", "r11", 54 } })
-        card({ { "glowhead", "rgb", 44 }, { "glows", "glows", 42 }, { "number", "red", 37 }, { "number", "green", 37 }, { "number", "blue", 37 } })
+        card({ { "glowhead", "rgb", 44 }, { "glows", "glows", 74 }, { "number", "red", 33 }, { "number", "green", 33 }, { "number", "blue", 33 } })
+        card({ { "tailhead", "tailhead", 44 }, { "tails", "tails", 40 }, { "number", "tail_hue", 33 }, { "number", "tail_power", 33 } })
     elseif page_no == 3 then
         local rows = {}
         for i = 1, #looks do
@@ -1361,6 +1679,10 @@ local function hit(x: number, y: number): (string, string)
                 return s.id, if x >= right - 66 and x < right - 30 then "reset" else "open"
             elseif s.kind == "more" or s.kind == "back" then
                 return s.id, "press"
+            elseif s.kind == "rim" then
+                return s.id, "rimgo" .. string.sub(s.id, 4)
+            elseif s.kind == "rimpager" then
+                return s.id, if x >= W / 2 - 76 and x < W / 2 - 40 then "prev" elseif x >= W / 2 + 40 and x < W / 2 + 76 then "next" else ""
             elseif s.kind == "kinds" then
                 local i = math.floor((x - 24) / ((W - 48) / #T.kinds)) + 1
                 return s.id, if T.kinds[i] then "kind" .. T.kinds[i] else ""
@@ -1377,8 +1699,12 @@ local function hit(x: number, y: number): (string, string)
             elseif s.kind == "glowhead" then
                 return s.id, if x >= right - 36 then "press" else ""
             elseif s.kind == "glows" then
-                local i = math.floor((x - 24) / ((W - 48) / #T.GLOWS)) + 1
-                return s.id, if T.GLOWS[i] then "glow" .. i else ""
+                local i = math.clamp(math.floor((x - 24) / ((W - 48) / 9)) + 1, 1, 9) + (if y >= s.y + 37 then 9 else 0)
+                return s.id, "glow" .. i
+            elseif s.kind == "tailhead" then
+                return s.id, if x >= right - 36 then "off" else ""
+            elseif s.kind == "tails" then
+                return s.id, "tail" .. math.clamp(math.floor((x - 24) / ((W - 48) / #T.TAILS)) + 1, 1, #T.TAILS)
             elseif s.kind == "toggle" then
                 return s.id, if x >= right - 60 then "pick" .. (if auto_apply then 2 else 1) else ""
             elseif s.kind == "saved" then
@@ -1454,7 +1780,7 @@ local function click_on(id: string, p: string)
     local was_sure = sure == id .. p and clock <= sure_until
     sure = ""
     if string.sub(p, 1, 4) == "page" then
-        page_no, T.row, T.pats = n, 0, false
+        page_no, T.row, T.pats, T.rim.open = n, 0, false, false
     elseif p == "turn" then
         T.view = 1 - T.view
     elseif id == "hero" then
@@ -1462,11 +1788,19 @@ local function click_on(id: string, p: string)
         T.open(n)
     elseif id == "pats" then
         T.pats = true
+    elseif id == "rims" then
+        T.rim.open, T.rim.tries, T.rim.page = true, 0, 1
+        T.rim.state = if #T.rim.list > 0 then "" else "Looking through the game's parts"
+        T.rim_ask()
+    elseif id == "rimpager" then
+        T.rim.page = math.clamp(T.rim.page + (if p == "next" then 1 elseif p == "prev" then -1 else 0), 1, math.ceil(#T.rim.list / T.RIM_ROWS))
+    elseif string.sub(p, 1, 5) == "rimgo" then
+        T.rim_put(n)
     elseif id == "back" then
         if T.row > 0 then
             T.row = 0
         else
-            T.pats = false
+            T.pats, T.rim.open = false, false
         end
     elseif p == "open" then
         T.open(tonumber(string.sub(id, 2)) :: number)
@@ -1494,6 +1828,8 @@ local function click_on(id: string, p: string)
             wanted[slot] = code
             wanted_at = clock + 0.15
         end
+    elseif id == "tails" or id == "tailhead" then
+        T.set_tail(if id == "tailhead" then 1 else n)
     elseif id == "glows" then
         local on = if current then cars[current] else nil
         if on then
@@ -1616,6 +1952,9 @@ vise.on_tick(function(dt: number)
         glow_save_at = nil
         vise.storage.set("glows", glows)
     end
+    keep_glow()
+    T.light_tails()
+    T.rim_tick()
     if not visible then
         return
     end
@@ -1662,7 +2001,7 @@ vise.on_tick(function(_dt: number)
             current = veh
         end
 
-        if not ready and clock >= next_scan and (visible or (veh and auto_apply)) then
+        if not ready and clock >= next_scan and (visible or (veh and (auto_apply or #glows > 0))) then
             next_scan = clock + 5
             answered = false
             vise.events.emit("wtints:request", "scan")
@@ -1739,7 +2078,7 @@ end)
 -- Panel
 -- ---------------------------------------------------------------------------
 local LETTERS = type((vise.ui :: any).draw_text_px) == "function" and type((vise.ui :: any).measure_text_px) == "function"
-local VERSION = "0.22.5" -- of Vice Wraps: this menu and the other one
+local VERSION = "0.23.0" -- of Vice Wraps: this menu and the other one
 type Paint = { number }
 -- The back, the cards, the buttons, how much a button changes under the mouse, the text, and the quieter text.
 local PAINTS: { { back: Paint, card: Paint, button: Paint, hot: number, text: Paint, quiet: Paint, edge: Paint } } = {
@@ -1873,7 +2212,7 @@ vise.ui.on_hud(function()
     for _, l in if mine then looks else {} do
         worn_look = worn_look or (if wears(mine :: Car, l) then l.name else nil)
     end
-    text(W / 2, 41, VERSION .. "   " .. (if not mine then "Window Tints" elseif worn_look then worn_look .. " is on" elseif next(mine.picks) == nil and plain_glow(mine.rgb) then "Nothing changed on this car" else T.summary(mine.picks, mine.rgb)), 13, paint.quiet, 0, 1, W - 2 * (18 + long / K + 10))
+    text(W / 2, 41, VERSION .. "   " .. (if not mine then "Window Tints" elseif worn_look then worn_look .. " is on" elseif next(mine.picks) == nil and plain_glow(mine.rgb) and not mine.tail and (T.rim_name() or "") == "" then "Nothing changed on this car" else T.summary(mine.picks, mine.rgb, mine.tail, T.rim_name())), 13, paint.quiet, 0, 1, W - 2 * (18 + long / K + 10))
     rect(W - 46, 13, 30, 30, if part == "close" then { 0.86, 0.24, 0.26 } else paint.card, 10)
     icon("x", W - 31, 28, 17, if part == "close" then { 1, 1, 1 } else paint.quiet)
 
@@ -2043,10 +2382,10 @@ vise.ui.on_hud(function()
             rect(left + 8, mid - 15, 30, 30, UI.mix(paint.card, main, 0.2), 9)
             icon(s.icon or "", left + 23, mid, 17, main)
             text(left + 46, mid - 9, s.text or "", 14.5, paint.text, 2, 0)
-            text(left + 46, mid + 9, "A layout on the glass with up to three colors of its own", 12.5, paint.quiet, 0, 0, right - left - 90)
+            text(left + 46, mid + 9, if s.id == "rims" then "The finish the game only sells with a few Pro Builds" else "A layout on the glass with up to three colors of its own", 12.5, paint.quiet, 0, 0, right - left - 90)
             icon("chevron-right", right - 16, mid, 16, if here then main else paint.quiet)
         elseif s.kind == "back" then
-            local about = if T.row > 0 then T.ABOUT[T.row] else { name = "Patterns", long = "A layout on the glass with up to three colors of its own" }
+            local about = if T.row > 0 then T.ABOUT[T.row] elseif T.rim.open then { name = "Chrome Rims", long = "They go on right away" } else { name = "Patterns", long = "A layout on the glass with up to three colors of its own" }
             rect(left + 1, mid - 16, 32, 32, lit(paint.button, here), 10)
             icon("chevron-left", left + 17, mid, 18, if here then main else paint.text)
             text(left + 44, mid - 9, about.name, 15, paint.text, 2, 0)
@@ -2120,25 +2459,61 @@ vise.ui.on_hud(function()
             local ten, eleven = T.value(10, mine), T.value(11, mine)
             local a = if mine then 1 else 0.5
             draw_car(22, y + 4, 240, 0, worn, { lamp = lamp, film = ten }, a)
-            draw_car(278, y + 4, 240, 1, worn, { tail = { 0.95, 0.12, 0.14 }, rear = eleven }, a)
+            draw_car(278, y + 4, 240, 1, worn, { tail = if mine and mine.tail then { mine.tail[1] / 255, mine.tail[2] / 255, mine.tail[3] / 255 } else { 0.95, 0.12, 0.14 }, rear = if mine and mine.tail and T.COLORS[string.match(eleven, "^%a+") or ""] then nil else eleven }, a)
         elseif s.kind == "glowhead" then
             text(left + 5, mid - 9, "Glow Color", 15, paint.text, 2, 0)
             text(left + 5, mid + 9, "The color of the light itself. Best seen at night with the lights on", 12.5, paint.quiet, 0, 0, right - left - 52)
             square(right - 33, mid - 15, "rotate-ccw", here and part == "press", if has then 1 else 0.45, false, "Back to white")
         elseif s.kind == "glows" then
             for i, g in T.GLOWS do
-                local cx = 24 + (i - 0.5) * (W - 48) / #T.GLOWS
+                local cx, cy = 24 + ((i - 1) % 9 + 0.5) * (W - 48) / 9, y + 19 + (i - 1) // 9 * 36
                 local over = here and part == "glow" .. i
                 local on = mine ~= nil and mine.rgb[1] == g[2] and mine.rgb[2] == g[3] and mine.rgb[3] == g[4]
-                local big = if on or over then 14 else 12.5
-                rect(cx - big, mid - big, big * 2, big * 2, { g[2] / 255, g[3] / 255, g[4] / 255 }, big, if has then 1 else 0.4)
+                local big = if on or over then 13 else 11.5
+                rect(cx - big, cy - big, big * 2, big * 2, { g[2] / 255, g[3] / 255, g[4] / 255 }, big, if has then 1 else 0.4)
                 if on then
-                    ring(cx - 18, mid - 18, 36, 36, paint.text, 18, 2)
+                    ring(cx - 16.5, cy - 16.5, 33, 33, paint.text, 16.5, 2)
                 end
                 if over then
-                    tip = { g[1], cx, mid - 16 }
+                    tip = { g[1], cx, cy - 16 }
                 end
             end
+        elseif s.kind == "tailhead" then
+            text(left + 5, mid - 9, "Tail Light Color", 15, paint.text, 2, 0)
+            text(left + 5, mid + 9, "A colored film on the lens, and colored light behind it", 12.5, paint.quiet, 0, 0, right - left - 52)
+            square(right - 33, mid - 15, "rotate-ccw", here and part == "off", if has then 1 else 0.45, false, "Back to red")
+        elseif s.kind == "tails" then
+            for i, g in T.TAILS do
+                local cx = 24 + (i - 0.5) * (W - 48) / #T.TAILS
+                local over = here and part == "tail" .. i
+                local t = if mine then mine.tail else nil
+                local on = mine ~= nil and (if t then i > 1 and t[1] == g[2] and t[2] == g[3] and t[3] == g[4] else i == 1)
+                local big = if on or over then 13 else 11.5
+                rect(cx - big, mid - big, big * 2, big * 2, { g[2] / 255, g[3] / 255, g[4] / 255 }, big, if has then 1 else 0.4)
+                if on then
+                    ring(cx - 16.5, mid - 16.5, 33, 33, paint.text, 16.5, 2)
+                end
+                if over then
+                    tip = { g[1], cx, mid - 15 }
+                end
+            end
+        elseif s.kind == "norims" then
+            icon("disc-3", W / 2, y + 26, 30, main)
+            text(W / 2, y + 56, if not mine then "Get in a car" elseif T.rim.busy then "One moment" else "Can't show chrome rims", 15, paint.text, 2, 1)
+            text(W / 2, y + 76, if mine then T.rim.state else "Then the chrome rims show up here", 13, paint.quiet, 0, 1)
+        elseif s.kind == "rim" then
+            local i = tonumber(string.sub(s.id, 4)) or 0
+            local f, chosen = T.rim.list[i], i == T.rim.on
+            plate(left, y + 2, right - left, s.h - 4, here, chosen, 1)
+            rect(left + 8, mid - 15, 30, 30, UI.mix(paint.card, main, 0.2), 9)
+            icon(if f then "disc-3" else "rotate-ccw", left + 23, mid, 17, main)
+            text(left + 46, mid - 9, if f then f.name else "Stock", 14.5, paint.text, 2, 0)
+            text(left + 46, mid + 9, if chosen then "On this car" elseif f then f.about else "How the rims came", 12.5, if chosen then main else paint.quiet, 0, 0, right - left - 90)
+        elseif s.kind == "rimpager" then
+            local pages = math.ceil(#T.rim.list / T.RIM_ROWS)
+            small(W / 2 - 72, y + 4, "<", here and part == "prev", if T.rim.page > 1 then 1 else 0.4)
+            small(W / 2 + 44, y + 4, ">", here and part == "next", if T.rim.page < pages then 1 else 0.4)
+            text(W / 2, y + 17, T.rim.page .. " of " .. pages, 13, paint.quiet, 0, 1)
         elseif s.kind == "nolooks" then
             icon("sparkles", W / 2, y + 26, 30, main)
             text(W / 2, y + 56, "No looks saved yet", 15, paint.text, 2, 1)
@@ -2158,7 +2533,7 @@ vise.ui.on_hud(function()
                     ring(x - 6, y + 11, room + 6, 28, main, 8, 2)
                 end
                 text(x, if writing then y + 25 elseif on then mid - 17 else mid - 9, if writing then typed .. (if clock % 1 < 0.5 then "|" else " ") else l.name, 15, paint.text, 2, 0, room)
-                text(x, if writing then y + 54 elseif on then mid + 1 else mid + 10, T.summary(l.picks, l.rgb), 12.5, paint.quiet, 0, 0, room)
+                text(x, if writing then y + 54 elseif on then mid + 1 else mid + 10, T.summary(l.picks, l.rgb, l.tail, l.rims), 12.5, paint.quiet, 0, 0, room)
                 if on and not writing then
                     text(x, mid + 18, "On this car", 12.5, main, 1, 0)
                 end
@@ -2204,13 +2579,15 @@ vise.ui.on_hud(function()
             end
         else
             local label = if row then row.label elseif s.kind == "colors" then "Color" else "Opens With"
-            local a = if id == "red" or id == "green" or id == "blue" then (if has then 1 else 0.4) else 1
+            local tails = id == "tail_hue" or id == "tail_power"
+            local a = if id == "red" or id == "green" or id == "blue" or tails then (if has then 1 else 0.4) else 1
             local icons: any = { colors = "palette", hue = "palette", look = "sun-moon", solid = "droplet", size_of = "scaling", key = "keyboard", tips = "message-circle-question-mark", match = "link", auto = "repeat", every = "sparkles" }
-            if id == "red" or id == "green" or id == "blue" then
-                local c = if id == "red" then { 1, 0.35, 0.35 } elseif id == "green" then { 0.30, 0.85, 0.45 } else { 0.35, 0.60, 1 }
+            if id == "red" or id == "green" or id == "blue" or tails then
+                local t = if mine then mine.tail else nil
+                local c = if tails then (if t then { t[1] / 255, t[2] / 255, t[3] / 255 } else { 1, 0.2, 0.2 }) elseif id == "red" then { 1, 0.35, 0.35 } elseif id == "green" then { 0.30, 0.85, 0.45 } else { 0.35, 0.60, 1 }
                 rect(27, mid - 15, 30, 30, UI.mix(paint.card, c, 0.2), 9, a)
-                icon("droplet", 42, mid, 17, c, a)
-                text(66, mid, label, 14.5, paint.text, 0, 0, 60, a)
+                icon(if id == "tail_hue" then "palette" else "droplet", 42, mid, 17, c, a)
+                text(66, mid, if id == "tail_hue" then "Custom" else label, if tails then 14 else 14.5, paint.text, 0, 0, 64, a)
             else
                 chip(icons[id] or icons[s.kind] or "settings", label, mid, a, page_no >= 3)
             end

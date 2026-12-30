@@ -952,6 +952,68 @@ vise.on_tick(function(_dt: number)
     end
 end)
 
+-- The game saves the design a wrap borrowed with your car, and after a fresh start it shows that design's own pictures. So the car you
+-- sit in, the last one, and the ones around you get their own paint back right away; the wrap goes on when it is ready.
+-- plugins/vice-wraps-rims.asi knows which design was borrowed and what the car had, and leaves every other car alone.
+local seen: { [string]: number } = {} -- car -> until when it is looked at
+local function look_for_borrowed(veh: any)
+    if type(veh) ~= "string" or not there(veh) then
+        return
+    end
+    local model = model_hex(veh)
+    local key = key_of(veh, model)
+    seen[key] = seen[key] or clock + 20
+    if not on[key] and clock < seen[key] then
+        vise.events.emit("vwrims:order", "clean " .. string.sub(key, 1, 33) .. " " .. model)
+    end
+end
+local function cars_around(ped: string): { string } -- the same as in decal_test.luau
+    local out: { string } = {}
+    local slot = buffer.create(64)
+    if not native("PED::GET_PED_NEARBY_VEHICLES", "h,buf->", ped, slot) then
+        return out
+    end
+    local at = buffer.readu32(slot, 0) + buffer.readu32(slot, 4) * 4294967296
+    local head = if at >= 0x10000 then vise.memory.read(at, 0x28) else nil
+    local count = if head then buffer.readu32(head, 0x10) else 0
+    if not head or count < 1 or count > 512 or buffer.readu32(head, 0x14) ~= 0 then
+        return out
+    end
+    count = math.min(count, 40)
+    local list = vise.memory.read(at + 0x28, count * 16)
+    for i = 0, if list then count - 1 else -1 do
+        local h = buffer.readstring(list :: buffer, i * 16, 16)
+        if not string.find(h, "\255\255\255\255", 1, true) then
+            table.insert(out, h)
+        end
+    end
+    return out
+end
+vise.on_tick(function(_dt: number)
+    local turn = 0
+    while true do
+        if vise.native.available() then
+            turn += 1
+            look_for_borrowed(Vehicle.current_vehicle())
+            if turn % 4 == 0 then
+                local ok, last = native("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h")
+                look_for_borrowed(if ok then last else nil)
+                local got, ped = native("PLAYER::PLAYER_PED_ID", "->h")
+                if got and type(ped) == "string" and there(ped) then
+                    local fine, all = pcall(cars_around, ped)
+                    for _, veh in if fine then all else {} do
+                        look_for_borrowed(veh)
+                    end
+                end
+                if turn > 2000 then
+                    turn, seen = 0, {}
+                end
+            end
+        end
+        WAIT(250)
+    end
+end)
+
 vise.on_tick(function(_dt: number)
     if shine == 3 then
         keep_shine() -- also when it went back to that by itself

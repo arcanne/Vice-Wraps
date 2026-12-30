@@ -2661,7 +2661,7 @@ page("Settings", "settings", {
 page("Decals", "sticker", {
     { "mlist1", "mlist2", "mlist3", "mlist4", "mlistmore" },
     { "m_layer", "m_size", "m_turn", "m_solid" },
-    { buttons = { { "madd", "Add Decal", "plus", 2, true }, { "mtwin", "On both sides", "flip-horizontal-2" }, { "mcover", "Cover the whole car with it", "car" }, { "mglass", "Over the windows too", "car-window" }, { "mgone", "Take it off", "trash-2" } } },
+    { buttons = { { "madd", "Add Decal", "plus", 2.7, true }, { "mflip", "Flip it left and right", "arrow-left-right" }, { "mcopy", "Make a copy of it", "copy" }, { "mtwin", "On both sides", "flip-horizontal-2" }, { "mcover", "Cover the whole car with it", "car" }, { "mglass", "Over the windows too", "car-window" }, { "mgone", "Take it off", "trash-2" } } },
     { buttons = { { "mundo", "Undo", "rotate-ccw", 1.3, true }, { "mpaint", "Paint It", "sparkles", 2.4, true } } },
 })
 Set.TABS, Set.ORDER = 3, { 2, 5, 4 }
@@ -2797,17 +2797,114 @@ Set.M_AXES = { -- right, up and out of each side, on the car
     { { 0, -1, 0 }, { 0, 0, 1 }, { -1, 0, 0 } }, { { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } }, { { -1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 } },
     { { -1, 0, 0 }, { 0, 0, 1 }, { 0, 1, 0 } }, { { 1, 0, 0 }, { 0, 0, 1 }, { 0, -1, 0 } },
 }
-Set.m_press = { madd = true, mtwin = true, mcover = true, mglass = true, mgone = true, mundo = true, mpaint = true, wmove = true, wnew = true }
+Set.m_press = { madd = true, mflip = true, mcopy = true, mtwin = true, mcover = true, mglass = true, mgone = true, mundo = true, mpaint = true, wmove = true, wnew = true }
 function Set.m_empty(id: string): any
     return { id = id, stamp = "", car = Set.w.car, list = {}, gone = {}, lib = {}, grid = {}, sel = 0, from = 0, undo = {}, adding = false, wait = nil, busy = false, busy_until = 0, note = "", key = "", key_due = 0, lost = {} }
 end
 Set.m = Set.m_empty("")
+-- ---- decal packs: folders of pictures in "Decal Packs". plugins/vice-wraps-packs.asi reads them and copies what is picked into
+-- My Decals. m.view: nil is the list of My Decals, 0 all the packs, and from 1 on one of them. They show as tiles, eight at a time.
+Set.pk = { list = {}, coming = {}, loading = false, want = nil, due = 0.0, lost = {} }
+function Set.p_load()
+    if not Set.pk.loading then
+        Set.pk.loading, Set.pk.coming = true, {}
+        vise.events.emit("vwpacks:order", "packs")
+    end
+end
+vise.events.on("vwpacks:reply", function(p: any)
+    local k = Set.pk
+    if type(p) ~= "table" then
+        return
+    elseif p.kind == "decal" and type(p.pack) == "number" then
+        local list = if k.loading then k.coming else k.list
+        if k.loading and not list[p.pack] then
+            list[p.pack] = { name = "", d = {} }
+        end
+        if list[p.pack] then
+            list[p.pack].d[p.i] = { name = p.name, pic = p.pic, ratio = math.max(tonumber(p.ratio) or 1, 0.05), have = p.have == true }
+        end
+    elseif p.kind == "pack" then
+        local one = if k.loading then k.coming[p.i] else k.list[p.i]
+        if one then
+            one.name = p.name
+        end
+        if k.loading and p.i >= p.n then
+            k.list, k.coming, k.loading = k.coming, {}, false
+            if Set.m.view and not k.list[Set.m.view] then
+                Set.m.view = if #k.list > 0 then 0 else nil
+            end
+            Set.m_fit()
+        end
+    elseif p.kind == "flipped" then
+        Set.m_flipped(p.ok == true, tostring(p.keys))
+    elseif p.kind == "added" and k.want then
+        if p.ok == true and type(p.id) == "string" then
+            k.want.id = p.id
+            Set.m_order("edit decals") -- now Vice Wraps.exe makes its picture for the car
+        else
+            k.want = nil
+            Set.m.wait, Set.m.note = nil, "Couldn't copy it into My Decals"
+        end
+    end
+end)
+function Set.p_tiles(): number -- how many there are to show
+    return if Set.m.view == 0 then #Set.pk.list + 1 else #Set.pk.list[Set.m.view].d
+end
+function Set.p_tile(n: number) -- a click on one
+    local m, k = Set.m, Set.pk
+    if m.wait or n < 1 or n > Set.p_tiles() then
+        return
+    elseif m.view == 0 and n == 1 then
+        m.view, m.from, m.wait, m.busy_until, m.note = nil, 0, "decals", clock + 30, ""
+        Set.m_order("edit decals")
+    elseif m.view == 0 then
+        m.view, m.from, m.note = n - 1, 0, ""
+    else
+        local pack = k.list[m.view]
+        k.want = { full = pack.name == "Full Wraps", was = m }
+        m.wait, m.busy_until, m.note = "decals", clock + 40, "Adding " .. pack.d[n].name
+        vise.events.emit("vwpacks:order", "add " .. m.view .. " " .. n)
+    end
+end
+function Set.p_back(): boolean -- the small arrow goes back to the packs
+    return Set.m.adding and Set.m.from == 0 and Set.m.view ~= 0 and #Set.pk.list > 0
+end
+function Set.p_put() -- the list of My Decals is here: the one that was picked goes on the car
+    local m, want = Set.m, Set.pk.want
+    Set.pk.want = nil
+    if not want or want.was ~= m or not want.id then
+        return
+    end
+    for _, one in ipairs(m.lib) do
+        if one.key == want.id then
+            m.view = nil
+            Set.m_put(one)
+            if want.full and Set.m_now() and Set.m_now().new and Set.m_works("mcover") then
+                Set.m_button("mcover", "press")
+                table.remove(m.undo) -- one step back is enough to be rid of it
+            end
+            return
+        end
+    end
+    m.note = "Vice Wraps.exe couldn't open that picture"
+end
+function Set.p_picture(file: string, x: number, y: number, w: number, h: number, a: number): boolean
+    local lost = Set.pk.lost
+    if type((vise.ui :: any).draw_image) ~= "function" or (lost[file] or 0) >= 90 then
+        return false
+    end
+    local ok, drawn = pcall(vise.ui.draw_image, "vice_packs/" .. file, x, y, w, h, 1, 1, 1, a)
+    lost[file] = if ok and drawn then 0 else (lost[file] or 0) + 1
+    return ok and drawn == true
+end
 function Set.m_list(): { any }
     return if Set.m.adding then Set.m.lib else Set.m.list
 end
 function Set.m_row(id: string): number?
     local i = Set.m.from + (tonumber(string.sub(id, 6)) or 99)
-    if not Set.m.adding then -- the one in front comes first, as in Decal Designer
+    if Set.m.adding and Set.m.view then
+        return nil
+    elseif not Set.m.adding then -- the one in front comes first, as in Decal Designer
         i = #Set.m.list + 1 - i
     end
     return if Set.m_list()[i] and not Set.m.wait then i else nil
@@ -2925,14 +3022,20 @@ function Set.m_drop()
 end
 function Set.m_fit() -- up to four decals, and a line to go through more
     local m, spots = Set.m, PAGES[5].spots
+    if m.adding and m.view then -- tiles
+        m.from = math.clamp(m.from, 0, math.max(0, math.ceil(Set.p_tiles() / 8) * 8 - 8))
+    end
+    local tiles = m.adding and m.view ~= nil
     local n = if m.wait then 0 else #Set.m_list()
-    m.from = math.clamp(m.from, 0, math.max(0, math.ceil(n / 4) * 4 - 4))
+    if not tiles then
+        m.from = math.clamp(m.from, 0, math.max(0, math.ceil(n / 4) * 4 - 4))
+    end
     local y = spots[1].y + 7
     for r = 1, 4 do
-        spots[r + 1].y, spots[r + 1].h = y, if r <= math.max(1, math.min(4, n)) then 45 else 0
+        spots[r + 1].y, spots[r + 1].h = y, if tiles then (if r == 1 then 196 else 0) elseif r <= math.max(1, math.min(4, n)) then 45 else 0
         y += spots[r + 1].h
     end
-    spots[6].y, spots[6].h = y, if n > 4 then 37 else 0
+    spots[6].y, spots[6].h = y, if n > 4 or tiles or (m.adding and not m.wait and #Set.pk.list > 0) then 37 else 0
     y += spots[6].h + 5
     local move = y + 10 - (spots[1].y + spots[1].h + 10)
     spots[1].h = y - spots[1].y
@@ -2959,6 +3062,9 @@ function Set.m_now(): any
 end
 function Set.m_covers(d: any): boolean -- a pattern over the whole car
     return d ~= nil and d.twin == 3
+end
+function Set.m_flip(d: any): boolean -- left and right the other way around
+    return d ~= nil and (d.flags or 0) % 2 == 1
 end
 function Set.m_glass(d: any): boolean -- on the windows too
     return d ~= nil and (d.flags or 0) // 16 % 2 == 1
@@ -2993,6 +3099,8 @@ function Set.m_works(id: string): boolean
         return #m.undo > 0 and not m.busy and not m.adding
     elseif id == "mpaint" then
         return Set.m_dirty() and not m.busy and not m.wait and not m.adding and (m.id ~= "new" or #m.list > 0)
+    elseif id == "mcopy" then -- not a pattern over the whole car, nor one that cuts a hole
+        return Set.m_can() and not Set.m_covers(Set.m_now()) and (Set.m_now().flags or 0) // 4 % 2 == 0
     elseif id == "mtwin" then
         return Set.m_can() and Set.m_now().s <= 1 and not Set.m_covers(Set.m_now())
     end
@@ -3019,7 +3127,7 @@ function Set.m_words(): string
     elseif m.busy then
         return "Painting. This takes a few seconds"
     elseif m.adding then
-        return "Pick a decal from My Decals"
+        return if m.view == 0 then "Pick a pack, or one of your own" elseif m.view then "Click one to put it on the car" else "Pick a decal from My Decals"
     elseif Set.m_dirty() then
         return "Paint It, or just leave: it is kept"
     end
@@ -3061,13 +3169,28 @@ function Set.m_changes(): { string }?
     if not Set.m_dirty() or m.busy or m.id == "" or (m.id == "new" and #m.list == 0) or (m.id ~= "new" and m.stamp == "") then
         return nil
     end
-    local out, orders = {}, {}
+    local out, orders: any, flips = {}, {}, {}
     for _, i in ipairs(m.gone) do
         table.insert(out, "R " .. i)
     end
     for _, d in ipairs(m.list) do
         if d.new or d.changed then
-            table.insert(out, string.format("%s %s %d %.4f %.4f %.4f %.4f %.2f %.0f %d", if d.new then "A" else "M", if d.new then d.key else tostring(d.i), d.s, d.x, d.y, d.w, d.h, d.t, d.o, d.twin + (if Set.m_glass(d) then 10 else 0)))
+            -- An order can't say that a decal is flipped: vice-wraps-packs.asi sees to it before (see m_give). A new one gets another key then.
+            local how, key = (d.flags or 0) % 4, d.key
+            if d.new and d.from then -- a copy of one that is on the wrap
+                key = "c" .. d.from .. "~" .. how
+                if not table.find(flips, "c " .. d.from .. " " .. how) then
+                    table.insert(flips, "c " .. d.from .. " " .. how)
+                end
+            elseif d.new and how > 0 then
+                key = d.key .. "~" .. how
+                if not table.find(flips, "a " .. d.key .. " " .. how) then
+                    table.insert(flips, "a " .. d.key .. " " .. how)
+                end
+            elseif d.flipped and not d.new then
+                table.insert(flips, "m " .. d.i .. " " .. how)
+            end
+            table.insert(out, string.format("%s %s %d %.4f %.4f %.4f %.4f %.2f %.0f %d", if d.new then "A" else "M", if d.new then key else tostring(d.i), d.s, d.x, d.y, d.w, d.h, d.t, d.o, d.twin + (if Set.m_glass(d) then 10 else 0)))
         end
     end
     if Set.m_moved() then -- the whole order: their numbers from before, n for the next new one
@@ -3081,15 +3204,42 @@ function Set.m_changes(): { string }?
         table.insert(orders, "part ;" .. table.concat(out, ";", i, math.min(#out, i + 39)))
     end
     table.insert(orders, "paint " .. (if m.id == "new" then "new " .. string.sub(m.car, 36) else m.id .. " " .. m.stamp))
+    if #flips > 0 then
+        orders.flip = "flip " .. m.id .. " " .. table.concat(flips, " ")
+    end
     return orders
 end
-function Set.m_give(orders: { string })
+function Set.m_give(orders: any)
+    if orders.flip then
+        Set.flipping = { orders = orders, stop = clock + 15 }
+        vise.events.emit("vwpacks:order", orders.flip)
+        return
+    end
     if string.sub(orders[#orders], 1, 9) == "paint new" then
         vise.events.emit("vicewraps:expect", {})
     end
     for _, one in ipairs(orders) do
         Set.m_order(one)
     end
+end
+function Set.m_flipped(ok: boolean, keys: string) -- the flips are ready: now it can be painted
+    local one = Set.flipping
+    Set.flipping = nil
+    if not one then
+        return
+    elseif not ok then
+        Set.m_painted({ ok = false, text = "The pictures couldn't be made ready. Is vice-wraps-packs.asi in the plugins folder?" })
+        return
+    end
+    local new: { [string]: string } = {}
+    for old, key in string.gmatch(keys, "(%x+~%d)=(%x+)") do
+        new[old] = key
+    end
+    local orders = {}
+    for i, text in ipairs(one.orders) do
+        orders[i] = string.gsub(text, "%x+~%d", new)
+    end
+    Set.m_give(orders)
 end
 -- Leaving the page, the menu or the car keeps what you did: it is painted meanwhile. Undo first to drop it.
 function Set.m_leave()
@@ -3103,6 +3253,9 @@ function Set.m_leave()
     Set.m = Set.m_empty("")
 end
 function Set.m_saving() -- every moment
+    if Set.flipping and clock > Set.flipping.stop then
+        Set.m_flipped(false, "")
+    end
     local one = Set.saving
     if one and clock > one.stop then
         Set.saving, Set.save_note, Set.save_until = nil, "Your changes couldn't be saved. Try again", clock + 10
@@ -3164,6 +3317,7 @@ vise.events.on("vicewraps:edit", function(p: any)
             m.note = if what == "decals" then "My Decals is empty" else "Press Send to Game for this wrap once, then it opens here"
         elseif what == "decals" then
             m.lib = m.new_lib
+            Set.p_put()
         else
             m.list, m.sel = m.new_list, if m.sel > 0 then math.min(m.sel, #m.new_list) else #m.new_list
             Set.m_show()
@@ -3175,7 +3329,7 @@ vise.events.on("vicewraps:edit", function(p: any)
         end
     end
 end)
-vise.events.on("vicewraps:painted", function(p: any)
+function Set.m_painted(p: any)
     local m = Set.m
     local one = Set.saving
     if type(p) == "table" and one then
@@ -3199,9 +3353,12 @@ vise.events.on("vicewraps:painted", function(p: any)
         Set.lifted, Set.lift_want = "", "" -- the new paint takes its place
         m.note, m.busy_until = "Putting it on the car", clock + 45
     else
-        m.busy, m.wait, m.adding, m.note = false, nil, false, tostring(p.text)
+        m.busy, m.wait, m.adding, m.view, Set.pk.want, m.note = false, nil, false, nil, nil, tostring(p.text)
         Set.m_fit()
     end
+end
+vise.events.on("vicewraps:painted", function(p: any)
+    Set.m_painted(p)
 end)
 vise.events.on("vicewraps:paint", function(p: any)
     local m = Set.m
@@ -3485,7 +3642,7 @@ function Set.m_frame() -- every moment while the page is open: where the chosen 
         end
         return
     elseif (m.busy or m.wait) and clock > m.busy_until then
-        m.busy, m.wait, m.note = false, nil, "That took too long. Try again"
+        m.busy, m.wait, m.note, Set.pk.want = false, nil, "That took too long. Try again", nil
         Set.m_fit()
     elseif m.refresh and clock >= m.refresh and Set.w.on > 0 and Set.w.list[Set.w.on] then
         local sel, note, stays = m.sel, m.saved_note or "Painted", if m.saved_note then 12 else 4
@@ -4031,7 +4188,7 @@ function Set.m_keys() -- the arrow keys push it a little. With Shift: more
 end
 function Set.m_put(one: any) -- a new decal, where you look
     local m = Set.m
-    m.adding = false
+    m.adding, m.view = false, nil
     if not m.f then
         m.note = "Get in the car first"
         return
@@ -4085,8 +4242,15 @@ function Set.m_put(one: any) -- a new decal, where you look
 end
 function Set.m_button(id: string, p: string)
     local m = Set.m
-    if id == "mlistmore" then
-        m.from += if p == "on" then 4 else -4
+    if id == "mlistmore" and p == "back" and Set.p_back() then
+        if not m.wait then
+            m.view, m.from, m.note = 0, 0, ""
+        end
+    elseif id == "mlistmore" then
+        local by = if m.adding and m.view then 8 else 4
+        m.from += if p == "on" then by else -by
+    elseif m.adding and m.view and string.sub(id, 1, 5) == "mlist" then
+        Set.p_tile(m.from + (tonumber(string.sub(p, 5)) or 99))
     elseif string.sub(id, 1, 5) == "mlist" then
         local i = Set.m_row(id)
         if i and m.adding then
@@ -4104,11 +4268,40 @@ function Set.m_button(id: string, p: string)
         Set.m_open("new")
     elseif id == "madd" then
         m.adding = not m.adding
-        m.from, m.wait, m.note = 0, nil, ""
-        if m.adding then
+        m.from, m.wait, m.note, m.view, Set.pk.want = 0, nil, "", nil, nil
+        if m.adding and #Set.pk.list > 0 then
+            m.view = 0
+            Set.p_load() -- what was put in the folder since
+        elseif m.adding then
             m.wait, m.busy_until = "decals", clock + 30
             Set.m_order("edit decals")
         end
+    elseif id == "mcopy" then
+        if #m.list >= 200 then
+            m.note, m.note_until = "200 decals is the most one car can have", clock + 5
+            return
+        end
+        Set.m_keep()
+        local was = Set.m_now()
+        local d = table.clone(was)
+        d.new, d.i, d.changed, d.stir, d.flipped, d.before, d.lock = true, nil, nil, nil, nil, nil, false
+        d.from = if was.new then was.from else was.i
+        for _, by in ipairs({ { 0.3, 0 }, { -0.3, 0 }, { 0, 0.3 }, { 0, -0.3 }, { 0.1, 0 }, { -0.1, 0 } }) do -- a bit beside it, where there is a car
+            local x, y = was.x + by[1] * math.clamp(was.w, 0.2, 1.5), was.y + by[2] * math.clamp(was.h, 0.2, 1.5)
+            if Set.m_depth(was.s, x, y) then
+                d.x, d.y = x, y
+                break
+            end
+        end
+        table.insert(m.list, d)
+        m.sel, m.zz, m.note, m.note_until = #m.list, nil, "Copied. Drag it where you want it", clock + 5
+        Set.m_show()
+    elseif id == "mflip" then
+        Set.m_keep()
+        Set.m_change(function(d)
+            d.flags = (d.flags or 0) + (if Set.m_flip(d) then -1 else 1)
+            d.flipped = true
+        end)
     elseif id == "mtwin" then
         Set.m_keep()
         Set.m_change(function(d)
@@ -4421,10 +4614,13 @@ local function hit(x: number, y: number): (string, string)
                 local i = math.floor((x - LEFT_X) / ((RIGHT_X - LEFT_X) / count)) + 1
                 return s.id, if i >= 1 and i <= count then "pick" .. i else ""
             end
-            if s.kind == "mlist" and s.id ~= "mlistmore" then
+            if s.id == "mlist1" and Set.m.adding and Set.m.view then
+                local c, r = math.floor((x - 24) / 123), math.floor((y - s.y) / 97)
+                return s.id, if c >= 0 and c < 4 and r >= 0 and r < 2 and Set.m.from + r * 4 + c + 1 <= Set.p_tiles() then "tile" .. r * 4 + c + 1 else ""
+            elseif s.kind == "mlist" and s.id ~= "mlistmore" then
                 return s.id, if x >= 26 and x < W - 26 and y < s.y + 41 and Set.m_row(s.id) then "choose" else ""
             elseif s.id == "wrapmore" or s.id == "mlistmore" then
-                return s.id, if x >= 26 and x < 26 + BTN then "back" elseif x >= W - 26 - BTN and x < W - 26 then "on" else ""
+                return s.id, if x >= 26 and x < 26 + BTN + (if s.id == "mlistmore" and Set.p_back() then 56 else 0) then "back" elseif x >= W - 26 - BTN and x < W - 26 then "on" else ""
             elseif s.kind == "wrap" then
                 local i = Set.w_row(tonumber(string.sub(s.id, 5)) :: number)
                 return s.id, if i and Set.w.list[i] and x >= W - 72 and x < W - 36 and y >= s.y + 17 and y < s.y + 53 then "wdrop" elseif i and i == Set.w.on and Set.w.list[i] and x >= W - 110 and x < W - 74 and y >= s.y + 17 and y < s.y + 53 then "wnext" elseif i and x >= 26 and x < W - 26 and y < s.y + 69 then "wear" else ""
@@ -4470,6 +4666,10 @@ local function set_open(open: boolean)
     visible, mouse, Set.last_press, holding, drag, hover, part, lease, opened = open, nil, nil, nil, nil, "", "", clock, clock
     if open then
         vise.events.emit("carmenus:open", "stickers") -- the tint menu closes
+        if #Set.pk.list == 0 then
+            Set.pk.loading = false -- it may not have answered yet
+            Set.p_load()
+        end
     end
     vise.events.emit("wtints:request", if open then "open" else "close")
     if open then
@@ -4747,7 +4947,7 @@ vise.on_unload(function(reason)
 end)
 
 local LETTERS = type((vise.ui :: any).draw_text_px) == "function" and type((vise.ui :: any).measure_text_px) == "function"
-local VERSION = "0.22.5" -- of Vice Wraps: this menu and the other one
+local VERSION = "0.23.0" -- of Vice Wraps: this menu and the other one
 type Paint = { number }
 -- The back, the cards, the buttons, how much a button changes under the mouse, the text, and the quieter text.
 local PAINTS: { { back: Paint, card: Paint, button: Paint, hot: number, text: Paint, quiet: Paint, edge: Paint } } = {
@@ -4954,6 +5154,37 @@ vise.ui.on_hud(function()
             text(292, y + 46, name, 14.5, main, 2, 0, 220)
             text(292, y + 68, if has then "Click the part of the car" else "Add a decal first, then", 13.5, paint.quiet, 0, 0, 220)
             text(292, y + 85, if has then "the decal goes on" else "click where it goes", 13.5, paint.quiet, 0, 0, 220)
+        elseif id == "mlist1" and Set.m.adding and Set.m.view then
+            local m, pack = Set.m, Set.pk.list[Set.m.view]
+            for q = 1, math.min(8, Set.p_tiles() - m.from) do
+                local n = m.from + q
+                local x, top = 26 + (q - 1) % 4 * 123, y + 2 + (q - 1) // 4 * 97
+                local hot = here and part == "tile" .. q and not m.wait
+                rect(x, top, 119, 93, UI.mix(paint.card, paint.button, if hot then 0.95 else 0.45), 10, if m.wait then 0.5 else 1)
+                if hot then
+                    ring(x, top, 119, 93, main, 10, 1.5)
+                end
+                local mine = m.view == 0 and n == 1
+                rect(x + 5, top + 5, 109, 63, if mine then UI.mix(paint.card, main, 0.18) else { 0.36, 0.40, 0.46 }, 7, if m.wait then 0.5 else 1)
+                local function show_one(d: any, dx: number, dy: number, dw: number, dh: number)
+                    local w = math.min(dw, dh * d.ratio)
+                    Set.p_picture(d.pic, math.floor(px + (x + dx + (dw - w) / 2) * K), math.floor(py + (top + dy + (dh - w / d.ratio) / 2) * K), math.floor(w * K + 0.5), math.floor(w / d.ratio * K + 0.5), (if m.wait then 0.5 else 1) * show)
+                end
+                local name = "My Decals"
+                if mine then
+                    icon("sticker", x + 59.5, top + 36, 28, main, if m.wait then 0.5 else 1)
+                elseif m.view == 0 then
+                    local one = Set.pk.list[n - 1]
+                    name = one.name
+                    for i = 1, math.min(4, #one.d) do
+                        show_one(one.d[i], 9 + (i - 1) % 2 * 52, 8 + (i - 1) // 2 * 29, 49, 27)
+                    end
+                else
+                    name = pack.d[n].name
+                    show_one(pack.d[n], 10, 9, 99, 55)
+                end
+                text(x + 59.5, top + 80, name, 12.5, paint.text, if m.view == 0 then 1 else 0, 1, 111, if m.wait then 0.5 else 1)
+            end
         elseif s.kind == "mlist" and id ~= "mlistmore" then
             local i = Set.m_row(id)
             local one = if i then Set.m_list()[i] else nil
@@ -4969,10 +5200,23 @@ vise.ui.on_hud(function()
             end
         elseif id == "mlistmore" then
             if s.h > 0 then
-                local n = #Set.m_list()
-                small(26, y + 5, "<", here and part == "back", if Set.m.from > 0 then 1 else 0.4)
-                small(W - 26 - BTN, y + 5, ">", here and part == "on", if Set.m.from + 4 < n then 1 else 0.4)
-                text(W / 2, mid, (Set.m.from + 1) .. " to " .. math.min(n, Set.m.from + 4) .. " of " .. n, 14, paint.quiet, 0, 1)
+                local tiles = Set.m.adding and Set.m.view ~= nil
+                local n, most, back = if tiles then Set.p_tiles() else #Set.m_list(), if tiles then 8 else 4, Set.p_back()
+                if back then
+                    small(26, y + 5, "<", here and part == "back", if Set.m.wait then 0.4 else 1)
+                    text(62, mid, "Packs", 14, if here and part == "back" then main else paint.text, 0, 0, 60, if Set.m.wait then 0.4 else 1)
+                elseif n > most then
+                    small(26, y + 5, "<", here and part == "back", if Set.m.from > 0 then 1 else 0.4)
+                end
+                if n > most then
+                    small(W - 26 - BTN, y + 5, ">", here and part == "on", if Set.m.from + most < n then 1 else 0.4)
+                end
+                local words = (Set.m.from + 1) .. " to " .. math.min(n, Set.m.from + most) .. " of " .. n
+                if tiles then
+                    local name = if Set.m.view == 0 then "Decal Packs" else Set.pk.list[Set.m.view].name
+                    words = if n > most then name .. "   " .. words else name
+                end
+                text(W / 2, mid, words, 14, paint.quiet, 0, 1, 250)
             end
         elseif id == "wrapmore" then
             if s.h > 0 then
@@ -5087,7 +5331,7 @@ vise.ui.on_hud(function()
                 end
                 rect(s.x, y, s.w, s.h, back, 13, if works then 1 else 0.5)
             end
-            if works and ((id == "mtwin" and Set.m_now().twin > 0) or (id == "mglass" and Set.m_glass(Set.m_now())) or (id == "mcover" and Set.m_covers(Set.m_now()))) then
+            if works and ((id == "mflip" and Set.m_flip(Set.m_now())) or (id == "mtwin" and Set.m_now().twin > 0) or (id == "mglass" and Set.m_glass(Set.m_now())) or (id == "mcover" and Set.m_covers(Set.m_now()))) then
                 back = UI.mix(paint.card, main, 0.45)
                 rect(s.x, y, s.w, s.h, back, 13)
             end
@@ -5202,7 +5446,7 @@ vise.ui.on_hud(function()
         text(227, y + 31, "more", 12.5, paint.quiet, 0, 0)
         text(W - 20, y + 31, "Hold right mouse to look around", 12.5, paint.quiet, 0, 2)
     elseif menu.tips then
-        text(20, y + 30, if typing and string.sub(typing, 1, 5) == "setup" then "Type a name, then Enter.  Esc cancels" elseif page_no == 5 then (if Set.m.id == "" then "These are the decals of the wrap your car wears" elseif Set.m_covers(Set.m_now()) then "It covers the whole car. Drag on the car to slide it" else "Drag the box on the car. Hold right mouse to look around") elseif page_no == 2 then (if #Set.w.list > 0 then "Click a wrap to put it on this car" else "Wraps are made in Decal Designer") elseif page_no == 3 and not typing then "Click a setup to put all of its decals on this car" elseif typing then "Type a number, then Enter.  Esc cancels" else "Click a number to type it.  Hold right mouse to look around.  Drag the top to move this", 12.5, paint.quiet, 0, 0, W - 40)
+        text(20, y + 30, if typing and string.sub(typing, 1, 5) == "setup" then "Type a name, then Enter.  Esc cancels" elseif page_no == 5 then (if Set.m.id == "" then "These are the decals of the wrap your car wears" elseif Set.m.adding then "Your own pack: a folder of pictures in Decal Packs" elseif Set.m_covers(Set.m_now()) then "It covers the whole car. Drag on the car to slide it" else "Drag the box on the car. Hold right mouse to look around") elseif page_no == 2 then (if #Set.w.list > 0 then "Click a wrap to put it on this car" else "Wraps are made in Decal Designer") elseif page_no == 3 and not typing then "Click a setup to put all of its decals on this car" elseif typing then "Type a number, then Enter.  Esc cancels" else "Click a number to type it.  Hold right mouse to look around.  Drag the top to move this", 12.5, paint.quiet, 0, 0, W - 40)
     end
     if UI.missing then
         text(W - 20, y + 8, "Copy scripts\\vice_wraps for the icons", 12, { 1, 0.5, 0.45 }, 1, 2)

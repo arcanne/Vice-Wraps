@@ -1,0 +1,90 @@
+diff --git a/plugins/vise-textures/src/runtime.cpp b/plugins/vise-textures/src/runtime.cpp
+index 2e2a828c..4159e2e4 100644
+--- a/plugins/vise-textures/src/runtime.cpp
++++ b/plugins/vise-textures/src/runtime.cpp
+@@ -35,6 +35,8 @@
+ #include <mutex>
+ #include <shared_mutex>
+ #include <thread>
++#include <unordered_set>
++#include <string_view>
+ #include <vector>
+ 
+ namespace vise_textures {
+@@ -1443,6 +1445,22 @@ std::vector<FoundFile> find_dgtex(const std::filesystem::path& base_dir) {
+     return paths;
+ }
+ 
++// Slots that another plugin fills in memory while the game runs (Vice Wraps: vice_spare_*,
++// vwg_s*). They carry a small marker so that the plugin can find them, so their bytes are not
++// all zero. The game reads a texture's base mips once and keeps them: asked for at the start,
++// the empty picture stays for good. These load when they are first used.
++bool filled_in_memory(std::string_view file) {
++    const auto slash = file.find_last_of("\\/");
++    if (slash != std::string_view::npos) {
++        file.remove_prefix(slash + 1u);
++    }
++    return file.starts_with("vice_spare_") || file.starts_with("vwg_s");
++}
++std::unordered_set<std::uint64_t> g_filled_in_memory;  // only stage_dgtex() and what it calls use it
++bool not_to_pin(const PoolPlan& plan, std::uint64_t key) {
++    return g_filled_in_memory.contains(key) || added_key_payload_is_blank(plan, key);
++}
++
+ // The sets view the plan's keys: it must stay where it is. Blank added keys are left out
+ // so a placeholder slot is not pinned black; contiguous real keys still share a set.
+ std::vector<BaseMipSet> base_sets_of(const PoolPlan& plan) {
+@@ -1450,13 +1468,13 @@ std::vector<BaseMipSet> base_sets_of(const PoolPlan& plan) {
+     const auto keys = plan.added_keys();
+     std::size_t index = 0;
+     while (index < keys.size()) {
+-        if (added_key_payload_is_blank(plan, keys[index])) {
++        if (not_to_pin(plan, keys[index])) {
+             ++index;
+             continue;
+         }
+         std::size_t end = index + 1u;
+         while (end < keys.size() && (end - index) < BaseMipSet::max_keys &&
+-               !added_key_payload_is_blank(plan, keys[end])) {
++               !not_to_pin(plan, keys[end])) {
+             ++end;
+         }
+         sets.push_back(BaseMipSet{keys.subspan(index, end - index)});
+@@ -1568,6 +1586,7 @@ void for_each_set_list(Fn&& fn) {
+ 
+ void stage_dgtex(const std::vector<FoundFile>& paths, StockPoolReader& reader) {
+     clear_blank_slots();
++    g_filled_in_memory.clear();
+     struct Loaded {
+         NamedDgtex entry;
+         std::filesystem::path path;
+@@ -1633,6 +1652,9 @@ void stage_dgtex(const std::vector<FoundFile>& paths, StockPoolReader& reader) {
+             src.key = one.entry.item.key;
+             src.add = one.entry.item.action == DgtexAction::Add;
+             sources.push_back(std::move(src));
++            if (filled_in_memory(one.entry.file)) {
++                g_filled_in_memory.insert(one.entry.item.key);
++            }
+             valid.push_back(std::move(one.entry));
+         } else {
+             skipped.push_back(one.entry.file + ": " + one.why + "; skipped");
+@@ -1683,6 +1705,9 @@ void stage_dgtex(const std::vector<FoundFile>& paths, StockPoolReader& reader) {
+             g_file_pools.push_back(std::move(pool));
+         }
+         publish_blank_slots(std::move(watched));
++        if (!g_filled_in_memory.empty()) {
++            log_line(format("%zu slot(s) that a plugin fills are left to load when they are used", g_filled_in_memory.size()));
++        }
+         log_line("applying " + std::to_string(g_file_pools.size()) + " pool(s) of texture changes");
+         return;
+     }
+@@ -1695,6 +1720,9 @@ void stage_dgtex(const std::vector<FoundFile>& paths, StockPoolReader& reader) {
+         collect_blank_slots(state->plan, sources, watched);
+         g_pools.push_back(std::move(state));
+     }
++    if (!g_filled_in_memory.empty()) {
++        log_line(format("%zu slot(s) that a plugin fills are left to load when they are used", g_filled_in_memory.size()));
++    }
+     publish_blank_slots(std::move(watched));
+     // Replay any .ttpf opens that arrived before staging completed (including any whose
+     // StartGate wait timed out) right before g_ready.open() publishes g_pools.
